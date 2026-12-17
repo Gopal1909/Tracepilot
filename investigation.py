@@ -2,19 +2,19 @@
 from time import perf_counter
 from typing import Protocol
 from http.client import HTTPException
-from engine import is_bad, ids
+from engine import is_bad, ids, DuplicateID
 from engine import clean_alert,retrieve,verify,paths,PURPOSE,utc,TOOLS
 from planner import Planner
 
 
-def challenge(alert,data):
+def challenge(alert,data, *, replay_enabled=True):
     """Rerun just the verifier. No model requests, simulator controls or writes."""
     def result(trimmed):
-        report,replay=verify(alert,trimmed)
+        report,replay=verify(alert,trimmed,replay_enabled=replay_enabled)
         cause=report["root_cause"]
         return dict(verdict=report["verdict"],domain=report["domain"],confidence=report["confidence"],
                     cause=cause["statement"] if cause else None,missing=report["missing"],
-                    finding=report["finding"]["statement"],replay=replay)
+                    finding=report["finding"]["statement"],replay=replay,diagnosis=report["diagnosis"])
     variants={}
     all_paths=paths(data.get("lineage",[]),alert["target"])
     if any(r["component"] not in all_paths for r in data.get("changes",[])):
@@ -88,7 +88,10 @@ def observations(alert, data):
     return facts
 
 
-def investigate(read: ReadSource, planner=None, *, alert_source: AlertSource | None=None):
+def investigate(read: ReadSource, planner=None, *, alert_source: AlertSource | None=None,
+                replay_enabled=True, tool_budget=5):
+    if type(tool_budget) is not int or not 3 <= tool_budget <= len(TOOLS):
+        raise ValueError("Tool budget must be 3 to 5")
     start=perf_counter()
     policy=planner or Planner()
     if policy.calls or policy.decisions:
@@ -103,24 +106,26 @@ def investigate(read: ReadSource, planner=None, *, alert_source: AlertSource | N
         unavailable=False
         try:
             rows=retrieve(read,name,alert,used)
-        except (OSError, HTTPException, KeyError, TypeError, AttributeError):
+        except DuplicateID:
+            raise
+        except (OSError, HTTPException, KeyError, TypeError, AttributeError, ValueError, OverflowError):
             rows=[]
             unavailable=True
         data[name]=rows
         actions.append(dict(tool=name,purpose=PURPOSE[name],
              result=("Unavailable" if unavailable else f"{len(rows)} records at or before the alert")+f" ({by})"))
     collect("metrics")
-    report,exp=verify(alert,data)
+    report,exp=verify(alert,data,replay_enabled=replay_enabled)
     if report["verdict"]=="false_alarm":
         collect("lineage")
         collect("runs")
-        report,exp=verify(alert,data)
+        report,exp=verify(alert,data,replay_enabled=replay_enabled)
     if report["verdict"]=="incident":
         collect("lineage")
 
         while True:
-            report,exp=verify(alert,data)
-            if report["root_cause"] or exp or len(data)>=len(TOOLS):
+            report,exp=verify(alert,data,replay_enabled=replay_enabled)
+            if report["root_cause"] or exp or len(data)>=tool_budget:
                 break
             remaining=[k for k in ("runs","changes","contracts") if k not in data]
             features=observations(alert,data)
@@ -138,9 +143,19 @@ def investigate(read: ReadSource, planner=None, *, alert_source: AlertSource | N
     report["evidence"].extend(dict(source=k, record=r) for k,rows in data.items()
                               for r in rows if r["id"] in cited)
     report["actions"]=actions
-    withdrawals=challenge(alert,data)
+    withdrawals=challenge(alert,data,replay_enabled=replay_enabled)
     totals=policy.summary()
+    # Record whether the last proposed leader survived independent verification.
+    rankings=[d for d in policy.decisions if d["by"] in ("stub","provider")]
+    totals["proposal_review"]=None
+    if rankings:
+        proposed=rankings[-1]["hypotheses"][0]["hypothesis_id"].split("+")
+        observed=report["diagnosis"]["causes"]
+        expected={"refusal" if factor in ("authorization","dependency") else factor for factor in observed}
+        totals["proposal_review"]=dict(proposed=proposed, verified=observed,
+            outcome="unsupported" if not expected else "consistent" if set(proposed)==expected else "rejected",
+            evidence_ids=report["diagnosis"]["evidence_ids"])
     totals["read_calls_including_alert"]=1+len(actions)
-    totals.update(tool_calls=len(actions),signal_reads=1,connector="normalized freshness v3",
+    totals.update(tool_budget=tool_budget,replay_enabled=replay_enabled,tool_calls=len(actions),signal_reads=1,connector="normalized freshness v3",
                   duration_ms=round((perf_counter()-start)*1000,2))
     return dict(report=report,experiment=exp,withdrawals=withdrawals,usage=totals)

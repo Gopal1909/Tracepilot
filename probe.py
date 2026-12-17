@@ -2,6 +2,7 @@
 from http.client import HTTPConnection
 import argparse
 import json
+from providers import strict_json
 
 SOURCES = ("lineage", "metrics", "runs", "contracts", "changes")
 MAX_BYTES = 512 * 1024
@@ -20,7 +21,7 @@ def read(source, port=8765):
         payload = response.read(MAX_BYTES + 1)
         if len(payload) > MAX_BYTES:
             raise OSError("Telemetry response exceeds size limit")
-        return json.loads(payload)
+        return strict_json(payload)
     finally:
         conn.close()
 

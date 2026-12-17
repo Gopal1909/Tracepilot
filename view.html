@@ -31,12 +31,12 @@ const $=id=>document.getElementById(id), put=(id,x)=>$(id).textContent=x
 const {report:r,usage:u,experiment:e,withdrawals:w}=JSON.parse($('data').textContent)
 const nice=s=>s.split('_').join(' ').replace(/^./,c=>c.toUpperCase())
 function add(root,tag,cls,text){const el=document.createElement(tag);if(cls)el.className=cls;if(text!==undefined)el.textContent=text;root.append(el);return el}
-put('mode',u.mode==='stub'?'SCRIPTED STUB':!u.model_calls?'OFFLINE RULES':!u.accepted_choices?'POLICY FALLBACK':(u.mode==='local'?'LOCAL GATEWAY · UNVERIFIED':'PROVIDER GUIDANCE')+(u.model_calls>u.accepted_choices?' + FALLBACK':''))
+put('mode',u.mode==='stub'?'SCRIPTED STUB':u.execution==='fallback'?'POLICY FALLBACK':!u.model_calls?'OFFLINE RULES':!u.accepted_choices?'POLICY FALLBACK':(u.mode==='local'?'LOCAL GATEWAY · UNVERIFIED':'PROVIDER GUIDANCE')+(u.fallback?' + FALLBACK':''))
 put('at',r.alert.at.replace('T',' · ').replace('Z',' UTC'))
 put('signal','Reported delay of '+r.alert.observed+' minutes')
 put('target',r.alert.target+'   /   Alert threshold ≥ '+r.alert.threshold+' min')
 put('verdict',nice(r.verdict))
-put('kind',r.root_cause?'Supported explanation':r.verdict==='false_alarm'?'Alert check':'Cause unresolved')
+put('kind',r.diagnosis.causes.length>1?'Multiple replay contributors':r.root_cause?'Supported explanation':r.verdict==='false_alarm'?'Alert check':'Cause unresolved')
 put('cause',r.root_cause?.statement??r.finding.statement)
 if(r.root_cause)put('check',r.finding.statement)
 for(const [name,value] of Object.entries({Domain:r.domain,Severity:r.severity,Confidence:r.confidence})){const span=add($('stats'),'span','',name+'  ');add(span,'b','',nice(value))}
@@ -55,9 +55,9 @@ e.matrix.forEach(([old,now],i)=>{
  add(tr,'td','small',(i?'Current':'Previous')+' · '+dist(i?e.counts:e.previous_counts))
  for(const value of [old,now])add(tr,'td','stat',value)
 })
-put('scope','Both factors changed. Only the diagonal cells were observed together. The other two are isolated replay counts. A unique cause remains unresolved.')
+put('scope','Both factors changed. Only the diagonal cells were observed together. The other two are isolated replay counts. Operational responsibility remains unverified.')
 }else{
-if(drift){put('exp-title','Same filter, two batches');put('batch','The '+e.field+' filter allowed ['+e.current.join(', ')+'] in both runs.')}
+if(drift){put('exp-title','Same allowlist, two batches');put('batch','The '+e.field+' filter allowed ['+e.current.join(', ')+'] in both runs.')}
 else put('batch',e.rows+' input rows at '+e.at.slice(11,19)+' UTC. '+Object.entries(e.counts).map(([k,v])=>k+' × '+v).join('   /   '))
 for(const [k,which,n] of [['Previous',e.previous,e.before],['Current',e.current,e.after]]){
 const box=add($('bars'),'div','measure'),row=add(box,'div','row')
@@ -66,8 +66,14 @@ add(row,'span','small',drift?k+' · '+dist(k==='Previous'?e.previous_counts:e.co
 add(row,'b','',n+' / '+total+' pass')
 const t=add(box,'div','track');add(t,'div',k==='Previous'?'fill':'fill warn').style.width=100*n/total+'%'
 }
-put('scope',drift?'The filter fingerprint stayed the same. Replaying both input distributions reproduces the loss. The reason the producer changed its values remains unknown.':'Only the allowed values changed in this calculation. The replay checks this filter on the observed batch and leaves the live configuration untouched.')
+put('scope',drift?'The allowed set stayed the same. Replaying both input distributions reproduces the loss. The reason the producer changed its values remains unknown.':'Only the allowed values changed in this calculation. The replay checks this filter on the observed batch and leaves the live configuration untouched.')
 }
+}
+if(e?.attribution){
+ const a=e.attribution
+ const x=a.loss_shapley
+ add($('bars'),'p','small spacer','Attributed row loss · input '+x.input+' · filter '+x.filter+' · interaction '+a.interaction_loss)
+ add($('bars'),'p','muted','The interaction is already split between both contributions. Negative values offset loss. These effects apply only to the replay.')
 }
 const ev=new Map(r.evidence.map(v=>[v.record.id,v]))
 function pick(id,scroll=false){
@@ -86,12 +92,12 @@ for(const id of step.evidence_ids){const cite=add(links,'button','',(ev.get(id)?
 pick(e?.evidence_ids[1]??first)
 if(r.alternatives.length){add($('alternatives'),'hr');add($('alternatives'),'h3','','Competing explanations');for(const a of r.alternatives){const d=add($('alternatives'),'div','rule');add(d,'p','small',a.hypothesis+' · '+nice(a.assessment));const links=add(d,'div','citations');for(const id of a.evidence_ids){const b=add(links,'button','',ev.get(id).source+' · '+id.slice(-5));b.dataset.key=id;b.onclick=()=>pick(id,true)}}}
 if(r.missing.length){add($('missing'),'hr');add($('missing'),'h3','','Still needed');for(const msg of r.missing)add($('missing'),'p','small',msg)}
-const base={verdict:r.verdict,cause:r.root_cause?.statement??null,confidence:r.confidence,finding:r.finding.statement,missing:r.missing}
+const base={diagnosis:r.diagnosis,verdict:r.verdict,cause:r.root_cause?.statement??null,confidence:r.confidence,finding:r.finding.statement,missing:r.missing}
 const labels={'Unrelated changes':'Hide unrelated changes',changes:'Hide change history',runs:'Hide job runs',metrics:'Hide metrics',contracts:'Hide contracts',lineage:'Hide dependencies'}
 function present(title,x,b){
 for(const child of $('options').children)child.setAttribute('aria-pressed',String(child===b))
 const outcome=$('impact');outcome.replaceChildren()
-const changed=base.cause!==x.cause||x.verdict!==base.verdict
+const changed=base.diagnosis.kind!==x.diagnosis.kind||base.cause!==x.cause||x.verdict!==base.verdict
 outcome.dataset.change=String(changed)
 add(outcome,'h3','',title==='Original'?'Original finding':!changed?'Finding unchanged':x.verdict==='undetermined'?'Incident unverified':!x.cause?'Cause withdrawn':'Finding changed')
 add(outcome,'p','small',nice(x.verdict)+' · Confidence '+x.confidence)
@@ -100,7 +106,7 @@ if(!x.cause&&x.missing.length)add(outcome,'p','small',x.missing.join(' '))
 }
 for(const [key,val] of Object.entries({Original:base,...w})){const btn=add($('options'),'button','',labels[key]??key);btn.onclick=()=>present(key,val,btn)}
 $('options').firstChild.click()
-put('cost',u.tool_calls+' tool reads · '+u.accepted_choices+' of '+u.model_calls+' model calls used · '+(u.total_tokens??'unknown')+' tokens · '+u.duration_ms+' ms')
+put('cost',u.tool_calls+' tool reads · '+u.accepted_choices+' of '+u.model_calls+(u.mode==='stub'?' scripted calls used':' model calls used')+' · '+(u.total_tokens??'unknown')+' tokens · '+u.duration_ms+' ms')
 for(const decision of u.decisions){
  const d=add($('actions'),'div','rule')
  add(d,'h3','',nice(decision.by)+' · inspect '+decision.tool)
@@ -113,6 +119,7 @@ for(const decision of u.decisions){
   }
  }
 }
+if(u.proposal_review)add($('actions'),'p','small spacer','Final proposal · '+nice(u.proposal_review.outcome)+' after evidence checks')
 for(const action of r.actions){const d=add($('actions'),'div','rule');add(d,'h3','',nice(action.tool));add(d,'p','small',action.purpose);add(d,'p','muted',action.result)}
 </script>
 </html>

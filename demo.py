@@ -25,8 +25,8 @@ def source(args):
     cmd=[sys.executable,"-B",str(HERE/"lab.py"),"--port","0","--case",args.case,"--seed",str(args.seed)]
     if args.at:
         cmd+=["--at",args.at]
-    env={k:v for k,v in os.environ.items() if k.upper() in
-         {"SYSTEMROOT","PATH","LANG","WINDIR","PYTHONUTF8","LC_ALL","LD_LIBRARY_PATH","TEMP","TMP","TMPDIR"}}
+    env={k:os.environ[k] for k in
+         {"SYSTEMROOT","PATH","LANG","WINDIR","PYTHONUTF8","LC_ALL","LD_LIBRARY_PATH","TEMP","TMP","TMPDIR"} if k in os.environ}
     proc=subprocess.Popen(cmd,stdout=subprocess.PIPE,text=True,env=env)
     try:
         line=proc.stdout.readline()
@@ -58,13 +58,17 @@ def main():
     group.add_argument("--case",choices=["silent","drift","schema","monitor","throttle","denied","missing","joint","retry","blind"],default="silent")
     p.add_argument("--at",help="Fixed UTC alert time, for example 2026-12-17T12:00:00Z")
     p.add_argument("--seed",type=int,default=None)
-    p.add_argument("--planner",choices=["offline","gemini","local"],default="offline")
+    p.add_argument("--planner",choices=["offline","gemini","openai","local"],default="offline")
+    p.add_argument("--retry-transient",action="store_true",help="Retry one HTTP 429/503 inside the two-attempt cap")
+    p.add_argument("--tool-budget",type=int,choices=[3,4,5],default=5)
+    p.add_argument("--no-replay",action="store_true")
     args=p.parse_args()
     if args.seed is None:
         args.seed=int.from_bytes(os.urandom(4),"big")
-    policy=Planner(args.planner)
+    policy=Planner(args.planner,retry=args.retry_transient)
     with source(args) as port:
-        result=investigate(lambda key:read(key,port),policy,alert_source=lambda:read("alert",port))
+        result=investigate(lambda key:read(key,port),policy,alert_source=lambda:read("alert",port),
+                           tool_budget=args.tool_budget,replay_enabled=not args.no_replay)
     u=result["usage"]
     u["simulation_seed"]=args.seed if args.attach is None else None
     u["simulation_source"]="local child process" if args.attach is None else "existing loopback lab"
@@ -85,9 +89,12 @@ def main():
         e=result["experiment"]
         print("Replay matrix (previous/current inputs x previous/current filters):",e["matrix"])
         print("Same-filter replay:" if e["mode"]=="inputs" else "Same-batch replay:", e["before"],"passed before,",e["after"],"passed after")
+        a=e["attribution"]
+        print("Conditional replay loss (rows):",a["loss_shapley"],"| Interaction:",a["interaction_loss"])
+    print("Diagnosis:",r["diagnosis"]["kind"],"| Execution:",u["execution"])
     print("Reads:",u["tool_calls"],"| Model requests:",u["model_calls"],"| Accepted choices:",u["accepted_choices"])
-    if u["model_calls"]>u["accepted_choices"]:
-        print("Warning: a planner call failed validation or was unavailable. See usage.json for fallback.")
+    if u["failed_attempts"]:
+        print("Warning: a planner call failed validation or was unavailable. See usage.json for details.")
     print("Report:",out/"index.html")
 
 

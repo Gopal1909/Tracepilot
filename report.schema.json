@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "TracePilot proposed Level 1 report v0.1",
+  "title": "TracePilot Level 1 report v0.2",
   "$defs": {
     "claim": {
       "type": "object",
@@ -40,7 +40,8 @@
     "alternatives",
     "missing",
     "evidence",
-    "actions"
+    "actions",
+    "diagnosis"
   ],
   "properties": {
     "alert": {
@@ -202,6 +203,48 @@
         }
       },
       "minItems": 1
+    },
+    "diagnosis": {
+      "type": "object",
+      "required": [
+        "kind",
+        "causes",
+        "evidence_ids"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "single",
+            "multiple",
+            "interacting",
+            "ambiguous",
+            "insufficient",
+            "false_alarm"
+          ]
+        },
+        "causes": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "configuration",
+              "input_shift",
+              "contract",
+              "dependency",
+              "authorization"
+            ]
+          }
+        },
+        "evidence_ids": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
     }
   },
   "allOf": [

@@ -1,81 +1,102 @@
-"""Known development fixtures only. No network, no holdout claims."""
+"""Development-only benchmark and data exporter. Never import this module into the solver."""
+import argparse
 import json
-from statistics import median
-from investigation import investigate
+from pathlib import Path
+from benchmark import run_case, digest
 from lab import Lab, parse_time
+from scorecard import compare, grade
+from single_prompt import claims
 
-# Independent fixture expectations stay outside the investigator.
-EXPECTED = {
-    "silent": ("incident", "Configuration"),
-    "drift": ("incident", "Source data"),
-    "schema": ("incident", "Data contract"),
-    "denied": ("incident", "Authorization"),
-    "throttle": ("incident", "API dependency"),
-    "missing": ("incident", None),
-    "joint": ("incident", None),
-    "monitor": ("false_alarm", None),
-    "retry": ("false_alarm", None),
+AT="2026-12-17T12:00:00Z"
+SEED=17
+EXPECTED={
+    "silent": ("incident","single",["configuration"]),
+    "drift": ("incident","single",["input_shift"]),
+    "schema": ("incident","single",["contract"]),
+    "denied": ("incident","single",["authorization"]),
+    "throttle": ("incident","single",["dependency"]),
+    "missing": ("incident","insufficient",[]),
+    "joint": ("incident","multiple",["configuration","input_shift"]),
+    "monitor": ("false_alarm","false_alarm",[]),
+    "retry": ("false_alarm","false_alarm",[]),
 }
-AT = "2026-12-17T12:00:00Z"
-SEED = 17
 
 
-def score(name, snapshot, bundle):
-    verdict, domain = EXPECTED[name]
-    report, usage = bundle["report"], bundle["usage"]
-    index = {r["id"]: (src, r) for src, part in snapshot.items() if src != "alert"
-             for r in part["records"]}
-    published = {e["record"]["id"] for e in report["evidence"]}
-    finding = set(report["finding"]["evidence_ids"])
-    metric = snapshot["metrics"]["records"][0]
-    direct = {"alert",metric["id"]} <= finding <= published
-    correct = report["verdict"] == verdict and direct
-    cause = report["root_cause"]
-    supported = False
-    if cause and domain and correct and report["domain"] == domain:
-        refs = set(cause["evidence_ids"])
-        if refs <= published and refs <= index.keys():
-            sources = {index[i][0] for i in refs}
-            rows = [index[i][1] for i in refs if index[i][0] == "runs"]
-            linked = {"runs","lineage"} <= sources
-            if domain in ("Configuration","Source data"):
-                replay = bundle["experiment"] or {}
-                mode = "filters" if domain == "Configuration" else "inputs"
-                supported = (linked and "changes" in sources and replay.get("mode") == mode
-                             and set(replay["evidence_ids"]) <= refs
-                             and (replay["before"],replay["after"]) == (120,0))
-            elif domain == "Data contract":
-                supported = linked and "contracts" in sources and any(r.get("outcome")=="failed" for r in rows)
-            else:
-                status = 403 if domain == "Authorization" else 429
-                supported = (linked and any(r.get("http_status")==status for r in rows)
-                             and any(r.get("outcome")=="blocked" for r in rows))
-    return dict(case=name, supported_verdict=correct, supported_cause=supported if domain else None,
-                correct_abstention=(correct and cause is None) if domain is None else None,
-                false_blame=bool(cause and not supported), latency_ms=usage["duration_ms"],
-                tool_calls=usage["tool_calls"], signal_reads=usage["signal_reads"],
-                model_calls=usage["model_calls"])
+def annotate(name,d,key):
+    """Fixture author annotations, independent of solver output. Use external gold for other data."""
+    verdict,kind,causes=EXPECTED[name]
+    metric=next(r for r in d["metrics"]["records"] if r["component"]==d["alert"]["target"]
+                and "last_write_utc" in r)
+    refs=[]
+    if causes:
+        runs=d["runs"]["records"]
+        last=metric["last_write_utc"]
+        first=min(r["at"] for r in runs if r["at"]>last)
+        refs.extend(r for r in d["lineage"]["records"] if r["downstream"]==d["alert"]["target"]
+                    or (r["component"]=="scan_api" and name in ("denied","throttle","schema")))
+        refs.extend(r for r in runs if r["at"]==first and
+                    (r["component"]=="normalize" or name in ("denied","throttle","schema")))
+        if name in ("silent","drift","joint","schema"):
+            refs.extend(r for r in runs if r["component"]=="normalize" and r["at"]==last)
+        if name=="schema":
+            refs.extend(d["contracts"]["records"])
+        elif name in ("silent","drift","joint"):
+            refs.extend(r for r in d["changes"]["records"] if "allowed" in r)
+    return dict(id=key,verdict=verdict,kind=kind,causes=causes,
+                finding_proofs=[["alert",metric["id"]]],
+                cause_proofs=[[r["id"] for r in refs]] if refs else [])
 
 
-def evaluate():
-    rows = []
-    for name in EXPECTED:
-        lab = Lab(name, parse_time(AT), SEED)
+def fixtures():
+    cases=[]
+    labels=[]
+    for i,name in enumerate(EXPECTED):
+        key=f"dev{i+1:02d}"
+        lab=Lab(name,parse_time(AT),SEED)
         try:
-            data = lab.snapshot
-            rows.append(score(name, data, investigate(data.__getitem__)))
+            cases.append(dict(id=key,snapshot=lab.snapshot))
+            labels.append(annotate(name,lab.snapshot,key))
         finally:
             lab.close()
-    summary = {}
-    for key in ("supported_verdict","supported_cause","correct_abstention","false_blame"):
-        values = [r[key] for r in rows if r[key] is not None]
-        summary[key] = [sum(values), len(values)]
-    for key in ("tool_calls","signal_reads","model_calls"):
-        summary[key] = sum(r[key] for r in rows)
-    summary["median_latency_ms"] = median(r["latency_ms"] for r in rows)
-    return dict(scope="offline development snapshots, in memory", at=AT, seed=SEED,
-                summary=summary, results=rows)
+    return cases,labels
 
 
-if __name__ == "__main__":
-    print(json.dumps(evaluate(), indent=2))
+def score(name,snapshot,bundle):
+    """Legacy single-bundle API. Check the displayed claim against the typed diagnosis too."""
+    report=bundle["report"]
+    p=claims(report)
+    out=dict(id="sample",arm="A",sha256=digest(snapshot),reads=["alert"]+
+             [a["tool"] for a in report["actions"]],usage=bundle["usage"],
+             prediction=p,verifier_approved=True)
+    result=grade(dict(id="sample",snapshot=snapshot),annotate(name,snapshot,"sample"),out)
+    root=report["root_cause"]
+    if (bool(root)!=(p["kind"]=="single") or root and set(root["evidence_ids"])!=set(p["cause_ids"])):
+        result.update(false_blame=bool(root),exact_diagnosis=False,correct_abstention=False,
+                      supported_cause=False)
+    return result
+
+
+def evaluate(export=None):
+    cases,labels=fixtures()
+    def write(name,records):
+        if export:
+            export.mkdir(parents=True,exist_ok=True)
+            (export/name).write_text("".join(json.dumps(r,allow_nan=False)+"\n" for r in records),
+                                     encoding="utf8")
+    write("public.jsonl",cases)
+    write("gold.jsonl",labels)
+    results={}
+    for arm in ("A","D_rules"):
+        predictions=[run_case(case,arm) for case in cases]
+        write(arm+".jsonl",predictions)
+        results[arm]=compare(cases,labels,predictions)
+    return dict(scope="Known synthetic development fixtures only",at=AT,seed=SEED,
+                order=list(EXPECTED),unrun=["B","C","D"],arms=results)
+
+
+if __name__=="__main__":
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--export-dev",action="store_true")
+    args=parser.parse_args()
+    out=Path(__file__).resolve().parent/"output"/"development" if args.export_dev else None
+    print(json.dumps(evaluate(out),indent=2,allow_nan=False))

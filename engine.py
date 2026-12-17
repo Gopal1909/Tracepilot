@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import deque
+from attribution import decompose
 from datetime import datetime
 import re
 import hashlib
@@ -39,7 +40,7 @@ def clean_alert(raw):
     utc(raw["at"])
     if raw["comparator"] != ">=" or raw["metric"] != "reported_lag_minutes":
         raise ValueError("This prototype expects a normalized freshness signal.")
-    if not all(type(raw[k]) in (int,float) and math.isfinite(raw[k]) and raw[k]>=0
+    if not all(type(raw[k]) in (int,float) and 0 <= raw[k] < 10**9 and math.isfinite(raw[k])
                for k in ("observed","threshold")) or not raw["threshold"]:
         raise ValueError("Invalid lag threshold")
     return dict(at=raw["at"],target=identifier(raw["target"]),metric=raw["metric"],
@@ -57,10 +58,19 @@ def clean_record(r):
     for k in ("rows_in","rows_out","http_status","current_minutes","previous_minutes"):
         if k in r and type(r[k]) is int and 0<=r[k]<10**9:
             out[k]=r[k]
-    if r.get("outcome") in ("success","blocked","failed"):
+    if "http_status" in r and not 100 <= out.get("http_status",0) <= 599:
+        raise ValueError("Invalid status")
+    for k in ("rows_in","rows_out"):
+        if k in r and k not in out:
+            raise ValueError("Invalid count")
+    if "outcome" in r and r["outcome"] not in ("success","blocked","failed"):
+        raise ValueError("Invalid run outcome")
+    if "outcome" in r:
         out["outcome"]=r["outcome"]
     for k in ("received_fields","fields","required","allowed"):
-        if k in r and isinstance(r[k],list):
+        if k in r and not isinstance(r[k],list):
+            raise ValueError("Expected a list")
+        if k in r:
             out[k]=[identifier(v) for v in r[k]]
     for k in ("last_write_utc","latest_observed_write_utc"):
         if k in r:
@@ -71,40 +81,56 @@ def clean_record(r):
     if isinstance(r.get("retry_of"), str) and re.fullmatch("E-[0-9a-f]{12}", r["retry_of"]):
         out["retry_of"] = r["retry_of"]
     if "dimensions" in r:
-        if any(type(n) is not int or not 0 <= n < 10**9
-               for hist in r["dimensions"].values() for n in hist.values()):
-            return out
-        out["dimensions"]={identifier(field):{identifier(value):count for value,count in hist.items()
-                            if type(count) is int and 0<=count<10**9}
-                            for field,hist in r["dimensions"].items()}
+        dimensions = {}
+        for field, hist in r["dimensions"].items():
+            if any(type(n) is not int or not 0 <= n < 10**9 for n in hist.values()):
+                raise ValueError("Invalid histogram count")
+            if "rows_in" in out and sum(hist.values()) != out["rows_in"]:
+                raise ValueError("Histogram does not account for the input batch")
+            dimensions[identifier(field)] = {identifier(v): n for v, n in hist.items()}
+        out["dimensions"] = dimensions
+    if (out.get("outcome") in ("failed","blocked") and out.get("rows_out",0) > 0 or
+        out.get("outcome") == "success" and out.get("http_status",0) >= 400):
+        raise ValueError("Inconsistent run outcome")
     return out
+
+
+class DuplicateID(ValueError):
+    """Duplicate IDs make citation resolution unsafe across the entire snapshot."""
 
 
 def retrieve(read, source, alert, seen):
     raw=read(source)
     if raw["source"]!=source or utc(raw["as_of"])!=utc(alert["at"]):
         raise ValueError("Evidence snapshots disagree on time or source")
-    if raw.get("unavailable_after") and utc(raw["unavailable_after"]) < utc(alert["at"]):
-        return []
+    if raw.get("unavailable_after") is not None and utc(raw["unavailable_after"]) < utc(alert["at"]):
+        raise ValueError("Partial snapshot")
     rows=[]
+    pending=set()
+    if not isinstance(raw["records"],list) or len(raw["records"]) > 4096:
+        raise ValueError("Invalid record batch")
     for r in raw["records"]:
         if utc(r["at"])>utc(alert["at"]):
             continue
         row=clean_record(r)
-        if row["id"] in seen:
-            raise ValueError("Ambiguous evidence ID")
-        seen.add(row["id"])
+        if row["id"] in seen or row["id"] in pending:
+            raise DuplicateID("Ambiguous evidence ID")
+        pending.add(row["id"])
         rows.append(row)
-    return sorted(rows,key=lambda r:utc(r["at"]))
+    seen.update(pending)
+    return sorted(rows,key=lambda r:(utc(r["at"]),r["id"]))
 
 
 def paths(edges,target):
     """Return one shortest upstream path per component, even in cyclic graphs."""
     found={target:[]}
+    incoming={}
+    for e in edges:
+        incoming.setdefault(e.get("downstream"),[]).append(e)
     queue=deque([target])
     while queue:
         curr=queue.popleft()
-        for edge in edges:
+        for edge in incoming.get(curr,()):
             node=edge["component"]
             if edge.get("downstream")==curr and node not in found:
                 found[node]=[edge]+found[curr]
@@ -162,9 +188,10 @@ def replay(run,good,versions):
                    for rule in rules] for batch in (earlier, hist)]
         if matrix[0][0] != good["rows_out"] or matrix[1][1] != run["rows_out"]:
             continue
+        attr = decompose(matrix)
         same = set(old["allowed"]) == set(new["allowed"])
         mode = "inputs" if same else "filters" if earlier == hist else "joint"
-        answers.append((dict(mode=mode, matrix=matrix, field=field, counts=hist,
+        answers.append((dict(mode=mode, matrix=matrix, attribution=attr, field=field, counts=hist,
                              previous_counts=earlier, previous_rows=sum(earlier.values()),
                              rows=sum(hist.values()), previous=old["allowed"], current=new["allowed"],
                              before=matrix[0 if same else 1][0], after=matrix[1][1],
@@ -209,6 +236,9 @@ def changes_for(contracts,edges,run,runs):
         if len(fields)<2 or len(sent)!=1 or not required or utc(required[-1]["at"])>utc(fields[-1]["at"]):
             continue
         before,after=fields[-2:]
+        if any(utc(c["at"])==utc(before["at"]) and set(c["fields"])!=set(before["fields"])
+               for c in fields):
+            continue
         if any(utc(c["at"])==utc(required[-1]["at"]) and c["required"]!=required[-1]["required"]
                for c in required):
             continue
@@ -220,7 +250,7 @@ def changes_for(contracts,edges,run,runs):
     return answers
 
 
-def verify(alert,data):
+def verify(alert,data, *, replay_enabled=True):
     """Recompute a diagnosis using only the supplied evidence. Also used for withdrawals."""
     target=alert["target"]
     end=utc(alert["at"])
@@ -231,10 +261,13 @@ def verify(alert,data):
                 finding=observation,root_cause=None,confidence="unresolved",chain=[],
                 alternatives=[],missing=[],actions=[],evidence=[])
     experiment=None
+    diagnosis = dict(kind="insufficient", causes=[], evidence_ids=[])
+    report["diagnosis"] = diagnosis
 
     def finish():
         relevant={i for step in [report["finding"],report["root_cause"],*report["chain"],
                                 *report["alternatives"]] if step for i in step["evidence_ids"]}
+        relevant.update(diagnosis["evidence_ids"])
         report["evidence"]=[{"source":src,"record":r} for src,rr in recs.items()
                             for r in rr if r["id"] in relevant]
         if relevant!={x["record"]["id"] for x in report["evidence"]}:
@@ -243,7 +276,7 @@ def verify(alert,data):
 
     direct=[r for r in data.get("metrics",[]) if r["component"]==target and
             utc(r["at"])==end and "last_write_utc" in r]
-    if len({r["last_write_utc"] for r in direct})!=1 or utc(direct[0]["last_write_utc"])>end:
+    if len({utc(r["last_write_utc"]) for r in direct})!=1 or utc(direct[0]["last_write_utc"])>end:
         report["missing"]=["Get a consistent direct watermark for the target at alert time."]
         return finish()
     measured=direct[0]
@@ -251,6 +284,7 @@ def verify(alert,data):
     lag=(end-last)/60
     if lag<alert["threshold"]:
         if alert["observed"]>=alert["threshold"]:
+            diagnosis["kind"]="false_alarm"
             report.update(chain=retry_chain(data,target,last),verdict="false_alarm",confidence="high",domain="Monitoring",severity="none",
                           finding=claim(f"Direct lag is {lag:g} min, below the {alert['threshold']:g}-minute threshold. The reported lag overstates the delay.",measured,alarm))
         else:
@@ -265,6 +299,7 @@ def verify(alert,data):
     bad=[r for r in runs if last<utc(r["at"])<=end and is_bad(r)]
     if not edges:
         report["missing"].append("Retrieve dependency links for the affected target.")
+        return finish()
     if not bad:
         report["missing"].append("Retrieve upstream job outcomes and row counts after the last good write.")
         return finish()
@@ -272,26 +307,42 @@ def verify(alert,data):
     edges=[e for e in edges if utc(e["at"])<=first]
     upstream=paths(edges,target)
     failing=[r for r in bad if utc(r["at"])==first and r["component"] in upstream]
-    # Prefer an upstream failure over its downstream consequences, but do not
-    # break ties between independent simultaneous failures by log ordering.
-    roots=[r for r in failing if not any(r["component"] in
-           [x["downstream"] for x in upstream[a["component"]]] for a in failing if a is not r)]
     if not failing:
         report["missing"]=["Verify the dependency path at the time of failure."]
         return finish()
+    # A path by itself does not prove propagation. Only collapse an observed
+    # refusal with a simultaneous, directly connected blocked consumer.
+    blocked = {e["downstream"] for e in edges if e.get("downstream") in upstream
+               and any(f["component"]==e["component"] and f.get("http_status",0)>=400
+                       for f in failing)}
+    roots=[r for r in failing if not (r["component"] in blocked and r.get("outcome")=="blocked")]
     if len(roots)!=1:
+        diagnosis["kind"]="ambiguous"
         report["missing"]=["Separate concurrent failures with per-request dependency traces."]
         return finish()
     run=roots[0]
     node=run["component"]
     path=upstream[node]
+    if any(r["component"] != node and not (r["component"] in blocked and
+           r.get("outcome")=="blocked" and run.get("http_status",0)>=400) for r in bad):
+        diagnosis["kind"]="ambiguous"
+        report["missing"]=["Separate failures on different components before assigning one cause."]
+        return finish()
+    # Do not let one early event explain a later, distinct failure on the same node.
+    def symptom(r):
+        return r.get("outcome"), r.get("http_status")
+    if any(r["component"]==node and symptom(r)!=symptom(run) for r in bad):
+        diagnosis["kind"]="ambiguous"
+        report["missing"]=["Separate distinct failure modes on the same component."]
+        return finish()
     when=run["at"][11:16]
     previous=[r for r in runs if r["component"]==node and utc(r["at"])<=last and
               r.get("outcome")=="success" and r.get("rows_out",0)>0]
     good=previous[-1] if previous else None
-    if good and sum(utc(p["at"])==utc(good["at"]) for p in previous)>1:
+    if good and any(p is not good and p["component"]==node and
+                    utc(good["at"]) <= utc(p["at"]) < first for p in runs):
         good=None
-    if any(r["component"]==node and utc(r["at"])>=first and
+    if any(r["component"] in {node,*blocked} and utc(r["at"])>=first and
            (r.get("rows_out",0)>0 or 200<=r.get("http_status",0)<300) and
            not is_bad(r) for r in runs):
         report["missing"]=["The component recovered. Trace the later successful batches to the target."]
@@ -301,12 +352,22 @@ def verify(alert,data):
     cause=None
     domain="Pipeline"
     confidence="medium"
+    mechanism=None
     if run.get("http_status",0)>=400:
         status=run["http_status"]
         name={429:"rate limiting",401:"authentication failure",403:"access refusal"}.get(status,"upstream request failure")
-        down=[r for r in failing if r["component"] in links[1:] and r.get("outcome")=="blocked"]
-        chain.append(claim(f"{node} returned HTTP {status} at {when} UTC.",run))
+        down=[r for r in failing if r["component"] in blocked and r.get("outcome")=="blocked"]
         if down:
+            edge=next(e for e in edges if e["component"]==node and e.get("downstream")==down[0]["component"])
+            path=[edge]+upstream[down[0]["component"]]
+            if any(e["downstream"]==node for e in path):
+                diagnosis["kind"]="ambiguous"
+                report["missing"]=["Resolve circular propagation with request traces."]
+                return finish()
+            links=[node]+[p["downstream"] for p in path]
+        chain.append(claim(f"{node} returned HTTP {status} at {when} UTC.",run))
+        if len(down)==1:
+            mechanism="authorization" if status in (401,403) else "dependency"
             domain="Authorization" if status in (401,403) else "API dependency"
             cause=claim(f"{node} returned HTTP {status} ({name}) as the downstream batch was blocked.",run,*down,*path)
             chain.append(claim(f"{down[0]['component']} was blocked in that batch.",*down))
@@ -315,39 +376,53 @@ def verify(alert,data):
             report["missing"].append("Confirm the effect of the HTTP failure on the downstream batch.")
     elif run.get("outcome")=="success" and run.get("rows_in",0)>0 and run.get("rows_out")==0:
         chain.append(claim(f"{node} reported success at {when} UTC, yet {run['rows_in']} input rows produced zero output.",run))
-        options=replay(run,good,data.get("changes",[]))
+        options=replay(run,good,data.get("changes",[])) if replay_enabled else []
         if len(options)==1:
             experiment,prior,now=options[0]
-            if experiment["mode"]=="joint":
-                chain.insert(0,claim("Both the incoming distribution and the filter changed.",good,run,prior,now))
-                chain.append(claim("The previous filter and previous input together reproduce the productive run. The new pair passes zero rows.",good,run,prior,now))
-                report["alternatives"].extend([
-                    alt("Filter change","open",prior,now,good,run),
-                    alt("Input shift","open",good,run)])
-                report["missing"].append("Both factors changed. Obtain independent evidence of the intended input and filter before assigning blame.")
-            elif experiment["mode"]=="inputs":
-                domain="Source data"
-                confidence="high"
-                cause=claim(f"The incoming {experiment['field']} values changed. None match the unchanged filter on {node}.",now,good,run,*path)
-                chain.insert(0,claim("Both batches recorded the same filter fingerprint.",good,run))
-                chain.append(claim(f"That filter admits {experiment['before']} records from the previous batch and zero from the affected one.",now,good,run))
-                report["alternatives"].append(alt("A new filter deployment","weakened",good,run,now))
-                report["missing"].append("Confirm why the upstream values changed with the producer.")
+            attr=experiment["attribution"]
+            refs=[good,run,prior,now]
+            field=experiment["field"]
+            if attr["kind"] == "single":
+                if attr["contributors"] == ["input"]:
+                    domain="Source data"
+                    mechanism="input_shift"
+                    cause=claim(f"The incoming {field} distribution accounts for the replayed loss on {node}.",*refs,*path)
+                    chain.append(claim("Both allowlists reproduce the same loss when the input changes.",*refs))
+                    report["alternatives"].append(alt("Filter effect","weakened",*refs))
+                    report["missing"].append("Confirm why the upstream values changed with the producer.")
+                else:
+                    domain="Configuration"
+                    mechanism="configuration"
+                    cause=claim(f"The {field} filter on {node} excluded every value in the first empty batch.",*refs,*path)
+                    chain.insert(0,claim(f"The allowed values changed at {now['at'][11:19]} UTC, after the last productive run.",prior,now,good))
+                    chain.append(claim(f"On the same batch the old filter admits {experiment['before']} rows. The new filter admits {experiment['after']}.",prior,now,run))
             else:
-                domain="Configuration"
-                confidence="high" if experiment["before"]==experiment["rows"] else "medium"
-                cause=claim(f"The {experiment['field']} filter on {node} excluded every value in the first empty batch.",
-                            prior,now,run,good,*path)
-                chain.insert(0,claim(f"The allowed values changed at {now['at'][11:19]} UTC, after the last productive run.",prior,now,good))
-                chain.append(claim(f"On the same batch the old filter admits {experiment['before']} rows. The new filter admits {experiment['after']}.",prior,now,run))
+                chain.insert(0,claim("Both the incoming distribution and the filter changed.",*refs))
+                shares=attr["loss_shapley"]
+                chain.append(claim(f"Within this filter replay, the average marginal losses are {shares['input']:g} rows for input and {shares['filter']:g} for configuration. The loss interaction is {attr['interaction_loss']:+g} rows.",*refs))
+                causes=[] if attr["kind"]=="ambiguous" else [
+                    {"filter":"configuration","input":"input_shift"}[k] for k in attr["contributors"]]
+                diagnosis.update(kind=attr["kind"],causes=causes,evidence_ids=ids(*refs,*path))
+                report["alternatives"].extend([
+                    alt("An unintended deployment initiated the incident","open",*refs),
+                    alt("An upstream data change initiated the incident","open",*refs)])
+                report["missing"].append("Obtain independent evidence of intended values, filter policy and downstream delivery before assigning a unique operational cause.")
             report["alternatives"].append(alt("An empty input batch","weakened",run))
+        elif len(options)>1:
+            diagnosis["kind"]="ambiguous"
+            report["missing"].append("Multiple dimensions reproduce the counts. Identify the deployed filter field.")
+        elif not replay_enabled:
+            report["missing"].append("Counterfactual replay disabled for comparison.")
         else:
-            report["missing"].append("Get the previous and current filter settings, a successful run and the first empty batch distribution.")
+            report["missing"].append("Get consistent filter settings, a productive run and the first empty batch distribution.")
     elif run.get("outcome")=="failed":
         chain.append(claim(f"{node} first failed at {when} UTC after the last write.",run))
         options=changes_for(data.get("contracts",[]),edges,run,runs)
-        if len(options)==1 and good and utc(good["at"])<utc(options[0][1][3]["at"]):
+        if (len(options)==1 and good and
+            utc(options[0][1][2]["at"])<=utc(good["at"])<utc(options[0][1][3]["at"]) and
+            utc(options[0][1][1]["at"])<=utc(good["at"])):
             fields,support=options[0]
+            mechanism="contract"
             domain="Data contract"
             cause=claim(f"The producer dropped a required field used by {node} ({', '.join(fields)}). The first failing input lacks it.",*support,good,run,*path)
             chain.insert(0,claim("The producer contract changed while the consumer still required the old field.",*support))
@@ -360,5 +435,6 @@ def verify(alert,data):
         chain.append(claim("The affected path is "+" → ".join(links)+".",*path))
     report["domain"]=domain
     if cause:
+        diagnosis.update(kind="single",causes=[mechanism],evidence_ids=cause["evidence_ids"])
         report.update(root_cause=cause,confidence=confidence)
     return finish()
