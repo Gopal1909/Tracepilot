@@ -1,4 +1,34 @@
-# TracePilot | Phase 2B completion report
+# TracePilot | Level 1 · Phase 3A dashboard
+
+The starting point was the GitHub `team-progress` branch at `c7c586f`, also preserved on `phase-2b`. The earlier local commit `4aa8371` has the same file tree. Use `team-progress` for continuing development. [AGENTS.md](AGENTS.md) records the verified publication workflow, no-reply metadata, exclusions and branch protections.
+
+## Run and review
+
+Run `python -B dashboard.py` from the repository root and open `output/dashboard.html` in a current browser with JavaScript enabled. The generated file includes 11 synthetic recordings with one scenario selector. Ten use offline rules. One explicitly uses the scripted planner. The [judge walkthrough](README.md#what-to-show-a-judge) covers the recommended interactions.
+
+- `view.html` supplies the responsive dashboard for single investigations and the gallery. It includes a time-selectable SVG dependency map, timeline, ranking revisions, matrix inspection, before-and-after withdrawals, evidence search, playback and read-only usage details.
+- `dashboard.py` chooses public inputs for display. Scenario names are navigation labels. The investigator receives only read access to a snapshot.
+- `investigation.py` can retain the sanitized reads separately from cited proof with `record=True`. The option defaults to off. Each evidence withdrawal records its own trimmed observations, verifier output and replay. `demo.py`, `stub_demo.py` and the report exporter in `evaluate.py` opt in. The verifier, replay mathematics, confidence criteria, provider transport and benchmark logic are unchanged.
+- `check_reports.py` exercises dashboard sections, record navigation, scenario changes, playback and evidence withdrawals in an optional offline browser session. `test_dashboard.py` covers generation, evidence boundaries and consistency without browser dependencies.
+
+## Verification
+
+The clean export ran `python -B -S dashboard.py` first, with no existing output directory, followed by the scripted demo, the loopback joint demo and both test suites. All 165 original tests and six new tests passed on Python 3.12 and 3.13, including a run without third-party site packages.
+
+At the five-read cap the deterministic replay arm matched 9/9 original and 44/44 expanded diagnoses with proof. The equivalent no-replay arm matched 6/9 and 32/44. These are known development examples. No live AI calls, credentials, billing changes or Level 2 actions were needed.
+
+The final offline Chromium and JSON Schema run checked 56 HTML files, 342 original and reverified views, and 12,708 record and citation clicks. It covered the gallery, 53 development reports and two stand-alone demonstrations. All six sections across all 11 gallery scenarios passed layout checks at 320, 390, 768, 1024 and 1366 CSS pixels. Animated playback also passed a separate browser run.
+
+The browser review covered the overview, event-time links, switching episodes, recorded playback, precise citations, keyboard controls, search and withdrawal comparisons. Iterations made the replay matrix easier to see on laptop screens, improved narrow navigation, corrected the recovered edge color and separated verdict confidence from factor confidence. Generated dashboards, screenshots, logs and evaluation files remain outside source control.
+
+## Boundaries
+
+This dashboard plays saved investigations at an illustrative pace. Each withdrawal excludes one category for verification. It leaves the underlying recording in the HTML. Protect the complete file accordingly. Graph reachability does not establish delivery. The application is designed for compact normalized histories. Large graphs can scroll locally. Chromium viewport checks do not certify physical devices, other browsers or screen readers. Some mobile file previewers disable JavaScript.
+
+---
+
+
+# Historical record | Phase 2B before publication
 
 The Cloud implementation builds on audited commit `590f105` on local branch `work`. No GitHub branch was pushed or merged. No live inference, billing change or external AI request was made. The work stays at Level 1.
 

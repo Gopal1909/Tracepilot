@@ -1,4 +1,4 @@
-# TracePilot | Level 1 · Phase 2B
+# TracePilot | Level 1 · Phase 3A
 
 TracePilot investigates a freshness alert with read-only evidence. It checks whether data is actually late, traces the affected dependencies and tests explanations against observed runs. A successful job with 120 rows in and zero out can reflect a filter change, a shift in the arriving data, or both. The investigator can confirm a delay while withholding a unique explanation. It checks which dependencies existed at each event, distinguishes lower traffic from partial processing loss and reports changes of mechanism over time.
 
@@ -6,9 +6,31 @@ This is a synthetic practice system for the [IIT Madras FedEx SMART Center Hacka
 
 [Architecture audit and derivation](AUDIT.md) · [Evaluation and external case format](EVALUATION.md) · [Verification record](SESSION_CHECKPOINT.md)
 
-## Run the demonstration
+## Run the dashboard
 
-Use PowerShell or a Linux terminal in the repository root. Python 3.10+ with SQLite is sufficient. The tests and simulator demo need local loopback sockets. The in-memory evaluation and scripted demo work offline even without sockets.
+From the repository root on `team-progress`, run the following command with Python 3.10+ and standard-library SQLite.
+
+```text
+python -B dashboard.py
+```
+
+Open **`output/dashboard.html`** in a modern browser with JavaScript enabled. The HTML file works offline and can be copied by itself. No build tools, server, credentials or network access are required. On a phone, use a browser that runs JavaScript from saved HTML files. Some file previews only show static content.
+
+The selector in the header switches between 11 recorded synthetic investigations. It resets any previous withdrawal. Pick a section using the navigation bar or the **View** menu on smaller screens. Use Tab to move between controls, Enter or Space to activate buttons, arrow keys in selectors and Escape to dismiss dialogs. The dashboard honors reduced-motion preferences.
+
+### What to show a judge
+
+1. Start in **Joint contributors**. Select the failing component in the dependency map and inspect a cited run. **Replay lab** shows why a successful batch can have no output. Select each off-diagonal cell to see the exact input and filter records used for the calculation.
+2. Switch to **Changing root causes**. Move between the initiating and sustaining times on the map and compare the two replay matrices. In **Timeline**, switch between cited events and all observations. The original rule returned, but different input categories kept output at zero.
+3. Select **Withdraw evidence** and then **Hide change history**. The delay is still supported. The filter attribution disappears. **Hide metrics** instead to see the verdict become undetermined. **Inspect dashboard** opens that saved recheck. **Restore original** returns to the full investigation.
+4. In **False alarm and recovery**, withdraw job runs. The linked retry disappears. The direct watermark still rules out the lag alarm. In **Insufficient evidence**, compare confidence in the delay with confidence in any particular cause.
+5. Switch to **Scripted investigation**. **Hypotheses** shows the change of leader after the job read. Use **Play investigation** to step through the recorded decisions. Pause, restart or jump to an individual read. **Safety & usage** distinguishes scripted calls from actual provider attempts.
+
+The timestamp on a node map selects the dependency snapshot. Component status uses observed events through that time. Target status reflects the alert-time verdict. The explorer distinguishes cited records from retrieved context. A withdrawal compares one omitted category with the original. The browser loads results already recomputed by the Python verifier for each variant. It never spends another read. Playback presents saved actions followed by verified episodes and the verdict, with illustrative timing. There is no live investigation service or remediation action in the dashboard.
+
+### Run individual reports and checks
+
+The simulator and some tests need local loopback sockets. The gallery, in-memory evaluation and scripted demo also run without sockets.
 
 ```text
 python -B -m unittest -v
@@ -16,18 +38,18 @@ python -B stub_demo.py
 python -B demo.py --case joint --seed 17 --at 2026-12-17T12:00:00Z
 python -B evaluate.py --export-dev --reports
 python -B evaluate.py --suite robustness --export-dev --reports
-python -B check_reports.py output/development/reports output/robustness/reports
+python -B check_reports.py output/dashboard.html output/development/reports output/robustness/reports
 ```
 
-Open `output/index.html` in a browser with JavaScript enabled. No server or network assets are needed. Each simulator run also writes a timestamped folder containing `index.html`, `report.json`, `experiment.json`, `withdrawals.json` and `usage.json`. The development exporters create their own folders. Generated files are ignored by Git. The optional report checker flags `--schema` and `--browser` use separately installed jsonschema and Playwright with Chromium. Use browser mode only with trusted, locally generated HTML.
+The simulator writes `output/index.html` and timestamped HTML and JSON sidecars. Each development export puts individual reports under its suite directory. For example, compare `output/robustness/reports/obs008.html` with `obs012.html` for partial loss and lower traffic.
 
-### What to show a judge
+Optional extended validation uses separately installed jsonschema and Playwright with Chromium. Run browser mode only on trusted locally generated files.
 
-1. Start with `output/robustness/reports/obs001.html`. A rule change first excludes the entire batch. The previous rule returns, but different input categories keep output at zero. Select the initiating and sustaining citations. Compare both episode matrices and the separate confidence assessments.
-2. Choose **Hide change history**. The delay remains, but no filter attribution is supported. **Hide metrics** removes confirmation of the incident. **Original** restores the full report. The verifier recomputes each view from retained records. The view replaces the timeline, citations, rankings, replay, actions and confidence together. It never reuses the original model conversation or spends a new read.
-3. Open `output/development/reports/dev07.html` for the joint replay below. Hiding an unrelated deployment preserves the attribution.
-4. Open `output/development/reports/dev09.html` for a successful linked retry. **Hide job runs** removes recovery information while the fresh direct watermark still establishes a false alarm.
-5. Compare `obs008.html` and `obs012.html` in the robustness reports. One loses yield under a stable rule. The other processes fewer incoming rows at the same yield. Both require an independent freshness check.
+```text
+python -B check_reports.py output/dashboard.html --schema --browser
+```
+
+`investigate(..., record=True)` lets the report builders retain normalized observations from the actual reads, including context outside the proof. The default remains off. The structured v0.3 report and its citations stay separate. Each withdrawal has its own retained snapshot. **Withdrawal changes the displayed evidence only.** The file still contains the original snapshot and all alternatives. Use sanitized synthetic inputs and keep generated reports out of Git.
 
 ### Why the joint result matters
 
@@ -51,6 +73,7 @@ Read `report.diagnosis.kind` and `report.diagnosis.causes` for the structured re
 | `investigation.py` | Compare direct freshness with the alert, follow upstream edges, choose bounded reads and repeat verification as evidence arrives. |
 | `planner.py` and `providers.py` | Rank explanations, predict discriminating observations and revise the ranking. Provider configuration belongs to the operator. |
 | `engine.py`, `temporal.py` and `attribution.py` | Check source, time, graph membership, failure and recovery, contracts, applied rule fingerprints and row-count consistency. Compute conditional effects and verify the final explanation independently of the planner. |
+| `dashboard.py` | Build a portable scenario gallery from recorded simulator and development observations. Only public inputs reach the investigator. |
 | `view.html` and `report.schema.json` | Render a local evidence report and define the structured report format. |
 | `benchmark.py`, `single_prompt.py`, `scorecard.py` | Produce label-blind predictions, run the optional one-shot baseline and grade frozen predictions separately. |
 
@@ -86,7 +109,7 @@ A uses rules with replay. D_rules turns replay off. These measurements isolate t
 
 ## Optional provider setup
 
-No authenticated endpoint was exercised in Phase 2B. Use approved synthetic data only. Confirm the competition rules, service authorization, model availability, quota and cost cap before any provider request. A local gateway may forward requests or charge for them. Keep credentials outside the project, prompts, command literals and reports.
+No authenticated endpoint was exercised during Phase 2B or Phase 3A. Use approved synthetic data only. Confirm the competition rules, service authorization, model availability, quota and cost cap before any provider request. A local gateway may forward requests or charge for them. Keep credentials outside the project, prompts, command literals and reports.
 
 | Planner | Configuration in the terminal |
 | --- | --- |

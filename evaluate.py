@@ -103,7 +103,7 @@ def evaluate(export=None, *, suite="development", tool_budget=5, reports=False):
         folder = export / "reports"
         folder.mkdir(parents=True, exist_ok=True)
         for case in cases:
-            bundle = investigate(case["snapshot"].__getitem__, tool_budget=tool_budget)
+            bundle = investigate(case["snapshot"].__getitem__, tool_budget=tool_budget, record=True)
             bundle["usage"].update(simulation_source=suite, simulation_seed=SEED if suite=="development" else None)
             (folder / (case["id"] + ".html")).write_text(render(bundle), encoding="utf8")
     return dict(scope="Known synthetic development fixtures only",suite=suite,at=AT,

@@ -71,7 +71,7 @@ def main():
     policy=Planner(args.planner,retry=args.retry_transient,limit=args.authorize_provider_attempts or 2)
     with source(args) as port:
         result=investigate(lambda key:read(key,port),policy,alert_source=lambda:read("alert",port),
-                           tool_budget=args.tool_budget,replay_enabled=not args.no_replay)
+                           record=True,tool_budget=args.tool_budget,replay_enabled=not args.no_replay)
     u=result["usage"]
     u["simulation_seed"]=args.seed if args.attach is None else None
     u["simulation_source"]="local child process" if args.attach is None else "existing loopback lab"

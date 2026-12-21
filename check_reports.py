@@ -7,41 +7,106 @@ import shutil
 
 HERE = Path(__file__).resolve().parent
 
-# Exercise the actual buttons on each complete view including restoration.
+# Drive the controls, then check the DOM against the independent serialized bundle.
 INTERACT = """() => {
-  const original = JSON.parse(document.getElementById('data').textContent)
-  const states = [original, ...Object.values(original.withdrawals)]
-  const controls = [...document.querySelectorAll('#options button')]
-  const assert = (ok, reason) => { if (!ok) throw Error(reason) }
-  assert(controls.length === states.length, 'controls')
-  let clicks = 0
-  const text = id => document.getElementById(id).textContent
-  const visible = id => !document.getElementById(id).classList.contains('hide')
-  for (const [i,b] of controls.entries()) {
-    b.click()
-    const state = states[i], r = state.report
-    const ev = new Map(r.evidence.map(e => [e.record.id,e.record]))
-    assert(b.getAttribute('aria-pressed') === 'true', 'selection')
-    assert(text('cause') === (r.root_cause || r.finding).statement, 'headline')
-    assert(text('verdict').toLowerCase() === r.verdict.replaceAll('_',' '), 'verdict')
-    assert(visible('experiment') === !!state.experiment, 'replay')
-    assert(!!text('bars') === !!state.experiment, 'stale replay')
-    assert(visible('timeline') === !!r.episodes.length, 'timeline')
-    assert(document.querySelectorAll('#episodes .rule').length === r.episodes.length, 'episode count')
-    assert(document.querySelectorAll('#steps .step').length === r.chain.length+1+Number(!!r.root_cause), 'chain')
-    assert(document.querySelectorAll('#grades .rule').length === r.confidence_detail.factors.length+2, 'confidence')
-    assert(document.querySelectorAll('#actions .rule').length === r.actions.length+state.usage.decisions.length, 'decisions')
-    assert(document.querySelectorAll('#alternatives .rule').length === r.hypotheses.length+r.alternatives.length, 'ranking')
-    assert(ev.has(JSON.parse(text('record')).id), 'selected evidence')
-    if (b.innerText === 'Hide job runs') assert(!text('steps').includes('Linked retry'), 'retry without runs')
-    for(const cite of document.querySelectorAll('button[data-key]')){
-      cite.click()
-      assert(JSON.stringify(ev.get(cite.dataset.key),null,2) === text('record'), 'citation')
-      clicks++
-    }
+  const first = JSON.parse(document.getElementById('data').textContent)
+  const all = [first, ...(first.gallery || [])]
+  let clicks = 0, context = ''
+  const assert = (ok, reason) => { if (!ok) throw Error(context + ' ' + reason) }
+  const query = selector => document.querySelector(selector)
+  const many = selector => Array.from(document.querySelectorAll(selector))
+  const click = selector => {
+    const button = query(selector)
+    assert(button, 'missing ' + selector)
+    button.click()
   }
-  controls[0].click()
-  assert(text('cause') === (original.report.root_cause || original.report.finding).statement, 'restore')
+  const change = (selector, value) => {
+    const el = query(selector)
+    el.value = value
+    el.dispatchEvent(new Event('change', {bubbles:true}))
+  }
+  const nav = value => click('.navlinks button[data-value="'+value+'"]')
+  const close = () => click('dialog[open] [data-act=close]')
+  for(const [index,original] of all.entries()){
+    if(index) change('#scenario', index)
+    const states = [['',original],...Object.entries(original.withdrawals)]
+    const headline = query('#summary').textContent
+    for(const [key,state] of states) {
+      context = (original.title || original.report.alert.target) + ' / ' + key
+      const r = state.report
+      const records = new Map(r.evidence.map(e => [e.record.id,e.record]))
+      for(const rows of Object.values(state.observations||{})){
+        for(const record of rows)records.set(record.id,record)
+      }
+      const citations = () => {
+        for(const el of many('main button[data-key]')){
+          el.click()
+          assert(query('dialog[open] #record')?.textContent ===
+            JSON.stringify(records.get(el.dataset.key),null,2), 'citation ' + el.dataset.key)
+          clicks++
+          close()
+        }
+      }
+      nav('overview')
+      click('[data-act=withdraw]')
+      assert(many('#options button').length===states.length,'withdrawal options')
+      click('#options button[data-value="'+key+'"]')
+      assert(query('#options [aria-pressed=true]').dataset.value===key,'selection')
+      close()
+      assert(query('#verdict').textContent.toLowerCase()===r.verdict.replaceAll('_',' '),'verdict')
+      assert(query('#diagnosis').textContent.includes(r.finding.statement),'finding')
+      if(r.root_cause)assert(query('#summary').textContent===r.root_cause.statement,'cause')
+      assert(!!query('#experiment')===!!state.experiment,'replay')
+      assert(many('#grades .rule').length===r.confidence_detail.factors.length+2,'grades')
+      assert(many('#diagnosis .rule').length===1+r.chain.length+Number(!!r.root_cause)+Number(!!r.missing.length),'chain')
+      if(key==='runs')assert(!query('main').innerText.includes('Linked retry'),'withdrawn retry')
+      if(key==='lineage')assert(!query('.node'),'withdrawn topology')
+      if(key==='metrics')assert(!query('#grades .rule .teal'),'unsupported incident confidence')
+      for(const node of many('.node')){
+        node.click()
+        assert(query('#modal-title').textContent===node.dataset.value, 'node')
+        const entry = query('#node-list .record')
+        if(entry){
+          entry.click()
+          assert(query('#record').textContent===JSON.stringify(records.get(entry.dataset.key),null,2),'node record')
+          clicks++
+          click('[data-act=back]')
+          assert(query('#node-list').dataset.node===node.dataset.value,'node navigation')
+        }
+        close()
+      }
+      citations()
+      nav('replay')
+      const matrices = r.episodes.filter(e=>e.replay).map(e=>e.replay.matrix)
+      assert(many('.cell').length===(state.experiment?4:0),'matrix visibility')
+      for(const [i,matrix] of matrices.entries()){
+        if(i)change('#episode',i)
+        assert(many('.cell strong').map(el=>el.textContent.replaceAll(',','')).join()===matrix.flat().join(),'matrix')
+        for(const cell of many('.cell')){
+          cell.click()
+          assert(!query('#cell-note').hidden,'cell explanation')
+          citations()
+        }
+      }
+      nav('timeline')
+      assert(many('#content article').length===r.episodes.length, 'episode count')
+      for(const ep of r.episodes)assert(query('#content').textContent.includes(ep.statement),'episode text')
+      citations()
+      nav('hypotheses')
+      assert(many('#alternatives article').length===r.hypotheses.length+r.alternatives.length,'hypotheses')
+      assert(many('#actions article').length===r.actions.length,'read actions')
+      assert(many('#actions article .callout').length===state.usage.decisions.length,'decisions')
+      citations()
+      nav('evidence')
+      assert(many('#records .record').length===records.size,'explorer count')
+      citations()
+      nav('safety')
+      assert(query('#content').textContent.includes('Read only'),'safety')
+    }
+    if(query('[data-act=reset]'))click('[data-act=reset]')
+    nav('overview')
+    assert(query('#summary').textContent===headline,'restore')
+  }
   return clicks
 }"""
 
@@ -75,22 +140,102 @@ def validate(bundle, schema=None):
     return len(views)
 
 
+def exercise_gallery(page):
+    """Check all scenario/section layouts and operate the judge demo like a user."""
+    page.set_default_timeout(7000)
+    for width in (1366, 1024, 768, 390, 320):
+        page.set_viewport_size({"width":width, "height":844})
+        errors = page.evaluate("""() => {
+          const failures = []
+          const items = [...document.querySelectorAll('#scenario option')]
+          for(const item of items){
+            const select = document.querySelector('#scenario')
+            select.value = item.value
+            select.dispatchEvent(new Event('change',{bubbles:true}))
+            for(const button of [...document.querySelectorAll('.navlinks button')]){
+              const tab = button.dataset.value
+              document.querySelector('.navlinks [data-value="'+tab+'"]').click()
+              if(document.documentElement.scrollWidth>innerWidth)failures.push([item.text,tab,'page'])
+              for(const el of document.querySelectorAll('.metric,.panel,button,.callout,.matrix')){
+                if(el.clientWidth && el.scrollWidth>el.clientWidth+2)
+                  failures.push([item.text,tab,el.className,el.scrollWidth-el.clientWidth])
+              }
+            }
+          }
+          return failures
+        }""")
+        assert not errors, (width, errors[:10])
+
+    page.set_viewport_size({"width":390, "height":844})
+    page.select_option("#scenario", label="Changing root causes")
+    assert "Initiating" in page.inner_text(".network")
+    page.select_option("#graph-time", index=1)
+    assert "Sustaining" in page.inner_text(".network")
+    page.click('[data-act="expand"]')
+    page.locator("#expanded .node").first.press("Enter")
+    page.locator("#node-list button").first.click()
+    assert page.is_visible("#record")
+    page.keyboard.press("Escape")
+    page.select_option("#mobile-tab", "timeline")
+    page.select_option("#timeline-filter", "all")
+    assert page.locator(".event").count() > 2
+    page.select_option("#mobile-tab", "evidence")
+    page.select_option("#source", "changes")
+    page.select_option("#scope", "yes")
+    key = page.locator(".record").first.get_attribute("data-key")
+    page.fill("#search", key)
+    assert page.locator(".record").count() == 1
+    page.locator(".record").press("Enter")
+    assert json.loads(page.text_content("#record"))["id"] == key
+    page.keyboard.press("Escape")
+    page.select_option("#scenario", label="False alarm and recovery")
+    assert not page.locator(".wires .red").count()
+    page.click('[data-act="withdraw"]')
+    page.click('#options [data-value="runs"]')
+    page.keyboard.press("Escape")
+    assert "Recovered" not in page.inner_text("main")
+    page.click('.banner button')
+    assert "Recovered" in page.inner_text(".network")
+
+    page.set_viewport_size({"width":1366, "height":900})
+    page.select_option("#scenario", label="Scripted investigation")
+    page.click('.navlinks [data-value="hypotheses"]')
+    assert "Previous leader contradicted" in page.inner_text(".journey")
+    page.click('[data-act="play"]')
+    page.click("#toggle")
+    assert page.inner_text("#toggle") == "Play"
+    page.click('[data-act="next"]')
+    assert "Step 2" in page.text_content("#player-step")
+    page.click('[data-act="prev"]')
+    page.locator(".jump").last.click()
+    assert "Verifier" in page.text_content("#player-step")
+    page.click('.player-controls [data-act="jump"]')
+    assert "Step 1" in page.text_content("#player-step")
+    page.click("#toggle")
+    page.locator("#player-step .eyebrow").filter(has_text="Step 2").wait_for()
+    page.keyboard.press("Escape")
+    assert not page.is_visible("dialog")
+
+
 def check(files, schema=None, browser=None):
     clicks = views = 0
     for path in files:
         html = path.read_text(encoding="utf8")
         data = json.loads(re.search('<script type="application/json" id="data">(.*?)</script>', html, re.S)[1])
-        views += validate(data, schema)
+        for case in [data, *data.get("gallery", [])]:
+            views += validate(case, schema)
         if browser:
-            page = browser.new_page(offline=True, viewport={"width":1280, "height":900})
+            page = browser.new_page(offline=True, reduced_motion="reduce", viewport={"width":1280, "height":900})
             errors = []
             page.on("pageerror", lambda e: errors.append(str(e)))
             page.on("request", lambda request: errors.append(request.url))
             page.set_content(html)
             clicks += page.evaluate(INTERACT)
-            for width in (1280, 390):
+            for width in (1280, 768, 390, 320):
                 page.set_viewport_size({"width":width, "height":900})
                 assert page.evaluate("document.documentElement.scrollWidth") <= width, path
+            if data.get("gallery"):
+                exercise_gallery(page)
             page.close()
             assert not errors, (path, errors)
     print(len(files), "reports,", views, "views,", clicks, "browser citation clicks")

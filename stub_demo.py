@@ -25,7 +25,7 @@ def scripted(body):
 if __name__ == "__main__":
     lab = Lab("drift", parse_time("2026-12-17T12:00:00Z"), 17)
     try:
-        bundle = investigate(lab.snapshot.__getitem__, Planner("stub", transport=scripted))
+        bundle = investigate(lab.snapshot.__getitem__, Planner("stub", transport=scripted), record=True)
     finally:
         lab.close()
     bundle["usage"].update(simulation_seed=17, simulation_source="development snapshot")

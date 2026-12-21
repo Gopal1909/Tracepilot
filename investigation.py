@@ -43,7 +43,7 @@ def publish(report, data, decisions):
                               for r in rows if r["id"] in cited)
 
 
-def challenge(alert,data, *, replay_enabled=True):
+def challenge(alert,data, *, replay_enabled=True, record=False):
     """Rerun just the verifier. No model requests, simulator controls or writes."""
     def result(trimmed):
         report,replay=verify(alert,trimmed,replay_enabled=replay_enabled)
@@ -55,9 +55,13 @@ def challenge(alert,data, *, replay_enabled=True):
                      tool_calls=0, model_calls=0, provider_attempts=0, accepted_choices=0,
                      total_tokens=0, replay_enabled=replay_enabled)
         cause=report["root_cause"]
-        return dict(report=report, usage=usage, experiment=replay, verdict=report["verdict"],domain=report["domain"],confidence=report["confidence"],
-                    cause=cause["statement"] if cause else None,missing=report["missing"],
-                    finding=report["finding"]["statement"],replay=replay,diagnosis=report["diagnosis"])
+        view = dict(report=report, usage=usage, experiment=replay, verdict=report["verdict"],
+                    domain=report["domain"], confidence=report["confidence"],
+                    cause=cause["statement"] if cause else None, missing=report["missing"],
+                    finding=report["finding"]["statement"], replay=replay, diagnosis=report["diagnosis"])
+        if record:
+            view["observations"] = trimmed
+        return view
     variants={}
     all_paths=paths(data.get("lineage",[]),alert["target"])
     if any(r["component"] not in all_paths for r in data.get("changes",[])):
@@ -129,7 +133,8 @@ def observations(alert, data):
 
 
 def investigate(read: ReadSource, planner=None, *, alert_source: AlertSource | None=None,
-                replay_enabled=True, tool_budget=5):
+                replay_enabled=True, tool_budget=5, record=False):
+    """For local reports only, retain the normalized reads separately from claim citations."""
     if type(tool_budget) is not int or not 3 <= tool_budget <= len(TOOLS):
         raise ValueError("Tool budget must be 3 to 5")
     start=perf_counter()
@@ -187,7 +192,7 @@ def investigate(read: ReadSource, planner=None, *, alert_source: AlertSource | N
     if policy.decisions:
         policy.decisions[-1]["verified_causes"] = report["diagnosis"]["causes"]
     report["actions"]=actions
-    withdrawals=challenge(alert,data,replay_enabled=replay_enabled)
+    withdrawals=challenge(alert,data,replay_enabled=replay_enabled,record=record)
     totals=policy.summary()
     # Record whether the last proposed leader survived independent verification.
     rankings=[d for d in policy.decisions if d["by"] in ("stub","provider")]
@@ -202,4 +207,7 @@ def investigate(read: ReadSource, planner=None, *, alert_source: AlertSource | N
     totals["read_calls_including_alert"]=1+len(actions)
     totals.update(tool_budget=tool_budget,replay_enabled=replay_enabled,tool_calls=len(actions),signal_reads=1,connector="normalized freshness v4",
                   duration_ms=round((perf_counter()-start)*1000,2))
-    return dict(report=report,experiment=exp,withdrawals=withdrawals,usage=totals)
+    bundle = dict(report=report,experiment=exp,withdrawals=withdrawals,usage=totals)
+    if record:
+        bundle["observations"] = data
+    return bundle
