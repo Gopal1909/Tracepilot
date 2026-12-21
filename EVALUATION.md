@@ -1,4 +1,65 @@
-# Evaluation protocol · Phase 2B
+# TracePilot evaluation protocol
+
+## Continuous monitoring
+
+Run `python -B evaluate_monitor.py` to print the offline Phase 3C scorecard. Run `python -B -m unittest test_monitoring -v` for detector, evidence and service regressions. These are known development trials. They exercise authored mechanisms and selected negative controls. They provide no independent estimate of performance on organizer data.
+
+### Detector
+
+The synthetic clock advances five seconds per sample. Each objective is keyed by component and metric. The detector ignores duplicate and older times. Missing values and gaps break consecutive runs and cannot establish recovery. The first six valid samples warm up each objective. A sustained violation requires three consecutive values at or above the threshold. While a candidate or incident is open the detector freezes the threshold. Three consecutive samples at or below 60% of the opening threshold clear the incident. New alerts for the same key are suppressed until recovery.
+
+| Metric | Synthetic opening rule | Direct verification |
+| --- | --- | --- |
+| `delivery_delay_seconds` | Observed watermark age ≥ 10 s | Recompute age from the target's stored write time |
+| `loss_percent` | Partial delivery deficit ≥ 10% of the expected lot | Reconcile expected and delivered counts. A completely absent batch is monitored as a delay |
+| `error_percent` | Tracking request failures ≥ 5% | Divide target failures by requests in the interval |
+| `latency_ms` | Tracking response time exceeds or equals the lower of 200 ms and the robust limit | Check recorded duration and compare server and transit contributions |
+
+The latency limit is 200 ms until there are six reference readings. It then uses the preceding 30 eligible observations at most. The robust limit is the rounded median plus six scaled median absolute deviations, with a 120 ms floor. More precisely, the threshold is `min(200, max(120, round(median + 6 × 1.4826 × MAD)))`. Breaches and active incident readings never enter that reference. The dashboard's chart medians use up to 30 earlier samples when all nodes reported healthy. These descriptive baselines are separate from the detector state.
+
+These objectives are design choices for the shipment lab. They require tuning for other workloads. They deliberately miss short disturbances and can mask changes during warm-up. Real telemetry delay, autocorrelation, heterogeneous throughput, long-term drift and alert storms need further validation.
+
+### Normalized evidence boundary
+
+The existing `investigation.investigate` entry point accepts an alert from an independent callable or an allowlisted reader. The original `reported_lag_minutes` route and the public JSONL benchmark contract below remain intact. For an operation alert use `target`, `at`, optional `window_start`, `metric` from the table, `observed`, `threshold` and `comparator` set to `>=`. Times are UTC and values are nonnegative. The service's manual file chooser continues to accept the legacy public format. The monitoring adapter is internal.
+
+- Each envelope identifies its source, as-of timestamp, records and optional gap. All rows have an opaque evidence ID, observation time and component. Metrics, runs and operation counters also carry an opaque batch reference. The adapter checks types, time, source and uniqueness and discards non-allowlisted fields.
+- A run receives at most five evidence reads plus its alert. The policy first checks target metrics, then obtains time-valid lineage and job traces for a verified breach. It follows explicit `waiting_for` references in the same batch and time interval. Each propagation link needs a matching edge and compatible counts. A path alone cannot prove that an upstream failure caused a downstream symptom.
+- The next read depends on the trace. CPU, request, service discovery, write and pool hypotheses require matching operation counters. An applied filter permits a versioned replay. An unexplained failed batch can trigger a contract read. A replay must reproduce both observed outputs. Rechecks run on retained observations only. Known causes remain bounded by the factor vocabulary in `report.schema.json`.
+- The verifier describes the constraint affecting the batch at alert time. It does not infer every earlier cause or prove organizational responsibility. Missing propagation evidence, ambiguous traces and unsupported mechanisms can leave attribution unresolved. Confidence grades describe evidence coverage. They are not calibrated probabilities.
+
+### Measurement protocol and results
+
+The evaluator owns the case schedule and answer sets. It drives the same simulation, detector and offline diagnosis callable in accelerated, synchronous steps. The investigator receives only the normalized alert and a public source reader. There are 24 conditions at seeds 17, 91 and 453. Each trial lasts 48 samples. An ordinary fault begins at sample 13 and lasts 16 samples. The negative controls include healthy traffic, a transient worker spike, two slow samples, three intervals of upstream refusal and a stale monitor. The refusal reaches the delay threshold for only two samples. One positive trial drops the resource envelope and another presents an unexplained failure. Two upstream constraints share one affected path. A database plus tracking outage exercises two separate objectives.
+
+Each trial contributes four objective windows. A true detection must match an expected metric during its affected interval. Each metric has one target in these trials. Off-target windows count as negatives. Duplicate opens are counted separately. A stale monitor counts as a detector false positive even if verification dismisses it.
+
+| Clean-export measurement | Result |
+| --- | ---: |
+| Trials / objective windows | 72 / 288 |
+| True positives / false positives / true negatives / false negatives | 60 / 3 / 225 / 0 |
+| Detector precision | 60/63 = 95.24% |
+| Detector recall | 60/60 = 100% |
+| False-positive rate | 3/228 = 1.32% |
+| Stale monitor alerts dismissed by direct checks | 3/3 |
+| Exact cause sets for attributable positives | 54/54 |
+| Appropriate abstention on unresolved positives | 6/6 |
+| Reports with an unsupported factor | 0/63 |
+| Recovered signals / duplicate opens | 63/63 / 0 |
+| Evidence reads | 252 total, mean 4 per report, plus one alert |
+| Mean detection time from first affected sample | 14.0 simulated seconds |
+| Mean wall time from diagnosis invocation to completed bundle | 3.54 ms |
+| 72-trial wall / process CPU time | 1.10 / 1.09 s |
+| Separate 810-sample retention run, peak traced Python allocations | 1.94 MiB |
+
+Exact cause sets compare the verified factors against the per-objective expected set, including combined failures. False blame means at least one extra factor. Appropriate abstention requires a confirmed incident and no assigned cause. The 54-case accuracy excludes six positive signals whose cause is intentionally unsupported. The original benchmarks below additionally grade evidence proofs. The seed repetitions test variation within a known synthetic family.
+
+Timing is illustrative for Python 3.12 on one Cloud host. The replay loop skips clock waits. Diagnosis timing includes the offline reads, verification and withdrawal bundles and excludes worker queueing, HTML rendering, transport and browser polling. Allocation tracing runs separately. A second check started the actual server with the default seed and no operator fault command. Its first report was visible after 26.33 wall seconds and both signals cleared by 42.44 seconds. Peak server RSS reported by Linux was 23,256 KiB including Python. A 5× browser run took 4.12 wall seconds from a pool injection to the report link, including detection and polling.
+
+---
+
+## Phase 2B benchmark protocol
+
 
 ## Development suites
 

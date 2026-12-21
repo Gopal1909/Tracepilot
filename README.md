@@ -1,6 +1,6 @@
-# TracePilot | Level 1 · Phase 3B
+# TracePilot | Level 1 · Phase 3C
 
-TracePilot investigates a freshness alert with read-only evidence. It checks whether data is actually late, traces the affected dependencies and tests explanations against observed runs. A successful job with 120 rows in and zero out can reflect a filter change, a shift in the arriving data, or both. The investigator can confirm a delay while withholding a unique explanation. It checks which dependencies existed at each event, distinguishes lower traffic from partial processing loss and reports changes of mechanism over time.
+TracePilot continuously monitors a synthetic shipment platform and investigates detected anomalies with read-only evidence. It also supports manually supplied freshness alerts. It checks whether data is actually late, traces the affected dependencies and tests explanations against observed runs. A successful job with 120 rows in and zero out can reflect a filter change, a shift in the arriving data, or both. The investigator can confirm a delay while withholding a unique explanation. It checks which dependencies existed at each event, distinguishes lower traffic from partial processing loss and reports changes of mechanism over time.
 
 This is a synthetic practice system for the [IIT Madras FedEx SMART Center Hackathon](https://unstop.com/hackathons/shaastra-fedex-hackathon-2027-iit-madras-1866058). It has no access to a FedEx platform or organizer holdout. All default commands run offline with Python 3.10+ and standard-library SQLite. No installation or model key is needed.
 
@@ -14,7 +14,32 @@ From the root of `team-progress` with Python 3.10+ and standard-library SQLite, 
 python -B service.py
 ```
 
-Open **[http://127.0.0.1:8766/](http://127.0.0.1:8766/)** in a current browser on the same computer. Stop with Ctrl+C. Use `--port 8767` if needed. The service binds to IPv4 loopback, accepts one investigation at a time and runs offline by default. Keep it on a trusted local machine. Other local processes can reach the port. Do not forward it or expose it to a network.
+Open **[http://127.0.0.1:8766/](http://127.0.0.1:8766/)** in a current browser on the same computer. Stop with Ctrl+C. Use `--port 8767` if needed. The service binds to IPv4 loopback, accepts one manual investigation at a time alongside two autonomous workers and runs offline by default. Keep it on a trusted local machine. Other local processes can reach the port. Do not forward it or expose it to a network.
+
+## Live monitoring
+
+Choose **Live monitoring** in the console. The platform clock, detector and investigation workers start with the server and keep running even with no browser connected. Everything here is simulated. Only the operator can change the simulation. The investigator has no write operations or model access.
+
+### Judge walkthrough
+
+1. For a repeatable hands-off run, open **Setup**, enter seed **17**, choose **5×**, enable **Schedule random faults** and select **Restart healthy**. This resets the synthetic session for all tabs. It is also the initial configuration at server startup.
+2. Inspect the 11 components and the charts. Click a chart for sample values, or a node for its latest trace and counters. The dashed line represents the median of up to 30 earlier healthy observations. A single high CPU reading with no scheduling delay should not trigger a case.
+3. Leave the simulator alone. With this seed the first scheduled disruption affects both the tracking API and database pool. Watch the error and delay objectives accumulate breaches. The detector opens two investigations and the workers independently read the affected snapshots. Investigations can finish between polls. Expand **Execution log** for the recorded steps and actual UTC execution times.
+4. Open **Inspect report** on the delivery delay. The lease counter, wait duration, spare server sessions and blocked shipment trace distinguish client pool exhaustion from a server refusal. Open a citation, then withdraw **Operation counters**. The delay remains supported while its attribution disappears. Restore the report.
+5. Return to the monitor. After the faults expire, three clear readings move the signals into **Incident history**. The default run reaches this point in about 43 seconds on the test machine. The remaining demo time can be used to review the evidence.
+6. For operator control, restart with the random schedule unchecked. Once the platform is healthy, choose **Worker CPU saturation** and click **Inject fault**. Compare the same delivery-delay signal against a different operation trace. Try **Filter change** for the original counterfactual matrix, **Unexplained worker failure** for abstention or **Transient spike** for a negative control. Wait for recovery between isolated trials.
+
+The clock advances five source seconds per sample. Multipliers 5×, 10× and 25× schedule samples about every 1, 0.5 or 0.2 wall seconds. An ordinary injected fault lasts 16 samples. The transient lasts one. Random opportunities start at sample 25 and recur every 54 samples when no fault is active. A seed fixes the synthetic sequence for the same operator inputs at the same ticks. Case IDs and wall times vary.
+
+### What is monitored
+
+The detector watches analytics delivery delay, partial delivery loss, tracking request errors and tracking latency. It uses consecutive samples, a historical latency baseline, a recovery band and deduplication by target and metric. The graph also displays CPU, connection usage, queues, transit time and authentication failures for diagnosis. See [detection rules, limits and development measurements](EVALUATION.md#continuous-monitoring).
+
+The platform models HTTP 5xx, rate limits, authentication and permission refusals, service discovery failure, network timeout and latency, CPU throttling, unavailable database sessions, pool exhaustion, schema removal, input drift, filter changes, partial write rejection and selected simultaneous failures. The engine can support an immediate mechanism without proving why a service was misconfigured or overloaded. Unmatched evidence can leave the mechanism unresolved.
+
+The synthetic session retains 60 samples, 24 events and 12 closed reports in memory. Open reports in a new tab or download JSON from their execution log before a restart or eviction. This history is separate from manual investigations and uploaded snapshots. Monitoring always uses bounded offline rules even when Gemini is authorized for manual runs.
+
+### Manual console
 
 1. In **New investigation**, choose **Synthetic lab** and a random incident or a category. Try **Joint contributors** with four reads, then **Start investigation**. Every synthetic run starts a separate lab with fresh timestamps, names, batch composition and fault parameters. Random selection covers ten known development categories. It provides no independent evaluation or access to production.
 2. Follow **Execution log**. The operator receives actual UTC events as Python completes each step. Elapsed time starts before the lab launches. The incident timeline uses source timestamps. A quick run can finish within one browser frame. Rankings, revisions and replay appear only when performed. Three to five source reads are allowed in addition to the alert. Verification can stop early.
@@ -71,9 +96,10 @@ Optional extended validation uses separately installed jsonschema and Playwright
 ```text
 python -B check_reports.py output/dashboard.html --schema --browser
 python -B check_service.py
+python -B check_monitor.py
 ```
 
-The second command starts an offline console on a temporary loopback port and tests a full browser workflow. It writes synthetic screenshots and example downloads under `output/live-review/`.
+The two walkthroughs start the console on temporary loopback ports and use Chromium. They write screenshots and synthetic examples under `output/live-review/` and `output/monitor-review/`. Run `python -B evaluate_monitor.py` for the standalone monitoring development scorecard.
 
 `investigate(..., record=True)` lets the report builders retain normalized observations from the actual reads, including context outside the proof. The default remains off. The structured v0.3 report and its citations stay separate. Each withdrawal has its own retained snapshot. **Withdrawal changes the displayed evidence only.** The file still contains the original snapshot and all alternatives. Use sanitized synthetic inputs and keep generated reports out of Git.
 
@@ -94,6 +120,11 @@ Read `report.diagnosis.kind` and `report.diagnosis.causes` for the structured re
 
 | Component | Responsibility |
 | --- | --- |
+| `platform_sim.py` | Advance the continuous synthetic shipment platform, simulate independent service constraints and freeze public observations using the lab's timestamp and record utilities. |
+| `monitoring.py` | Run the clock, objective detectors, bounded case history and two investigation workers. |
+| `diagnostics.py` | Normalize non-legacy alerts and sources, follow matching batch waits, compare operation counters and reuse existing contract and filter verification. |
+| `monitor.html` | Display current readings, health, objectives, execution history and links to the existing report UI. Controls post only to the local simulator. |
+| `evaluate_monitor.py` | Run labeled development trials separately from the solver and measure time, reads and resource use. |
 | `service.py` and `console.html` | Serve the loopback UI, launch a fresh investigation and stream actual events as newline-delimited JSON. Each request gets a new planner, run ID and evidence store. |
 | `snapshots.py` | Validate public JSON, strip the case ID and provide three synthetic input samples. |
 | `lab.py` and `demo.py` | The operator selects a synthetic exercise. A separate process owns the in-memory SQLite pipeline and a frozen alert-time snapshot. Only the lab writes to the simulated system. |
@@ -105,13 +136,13 @@ Read `report.diagnosis.kind` and `report.diagnosis.causes` for the structured re
 | `view.html` and `report.schema.json` | Render a local evidence report and define the structured report format. |
 | `benchmark.py`, `single_prompt.py`, `scorecard.py` | Produce label-blind predictions, run the optional one-shot baseline and grade frozen predictions separately. |
 
-To connect a normalized adapter, call `investigate(read_source, alert_source=read_alert)`. The zero-argument signal reader and separate source callable can come from independent systems. The original single callable still works. One alert permits at most one read each of metrics, lineage, runs, contracts and changes. Select a smaller budget with `--tool-budget 3` or `--tool-budget 4`. A malformed or incomplete source can force abstention. Duplicate evidence IDs fail the run. See [the adapter fields](EVALUATION.md#public-observations).
+To connect a normalized adapter, call `investigate(read_source, alert_source=read_alert)`. The zero-argument signal reader and separate source callable can come from independent systems. The original single callable still works. A legacy alert permits at most one read each of metrics, lineage, runs, contracts and changes. For normalized monitoring alerts the five-read cap covers a subset of those sources plus operation counters. Select a smaller budget with `--tool-budget 3` or `--tool-budget 4`. A malformed or incomplete source can force abstention. Duplicate evidence IDs fail the run. See [the adapter fields](EVALUATION.md#public-observations).
 
 The optional adaptive planner proposes two to four ranked hypotheses from a closed vocabulary, including a joint input/filter explanation. Its first choice determines the next read. On the next opportunity it receives the previous ranking and new redacted observations. A contradictory leader, invented citation, extra field or unavailable tool fails validation. A legacy loopback reply can choose only a source and is labeled separately. The verifier can reject an accepted proposal after the next observation. A four-read regression test demonstrates that spending a read on an unrelated contract can leave insufficient evidence for a configuration diagnosis.
 
 ### Interpreting evidence
 
-The report schema is v0.3. `episodes` lists observations in time order, including initiating, sustaining, contributing and recovered events. Each supported mechanism carries its evidence IDs. The top-level experiment is the first replay and each episode retains its own matrix. A stage recovery alone cannot establish target delivery. Simultaneous failures with no distinguishing request traces can remain ambiguous.
+The v0.3 report structure is preserved with an expanded factor vocabulary for continuous monitoring. `episodes` lists observations in time order, including initiating, sustaining, contributing and recovered events. Each supported mechanism carries its evidence IDs. The top-level experiment is the first replay and each episode retains its own matrix. A stage recovery alone cannot establish target delivery. Simultaneous failures with no distinguishing request traces can remain ambiguous.
 
 `throughput` compares a successful batch with a per-batch `expected_rows_out` or a stable historical output/input ratio. Two or more productive, distinct pre-incident observations must agree for a historical comparison. An unchanged ratio with lower traffic is reported separately. A count shortfall is a symptom. A verified filter explanation also requires complete histograms, matching versions, a time-valid path and agreement with observed output. A fresh watermark can still coincide with a separate shortfall.
 
@@ -137,7 +168,7 @@ A uses rules with replay. D_rules turns replay off. These measurements isolate t
 
 ## Optional provider setup
 
-No authenticated endpoint was exercised during Phases 2B, 3A or 3B. Use approved synthetic data only. Confirm the competition rules, service authorization, model availability, quota and cost cap before any provider request. A local gateway may forward requests or charge for them. Keep credentials outside the project, prompts, command literals and reports.
+No authenticated endpoint was exercised during Phases 2B through 3C. Use approved synthetic data only. Confirm the competition rules, service authorization, model availability, quota and cost cap before any provider request. A local gateway may forward requests or charge for them. Keep credentials outside the project, prompts, command literals and reports.
 
 | Planner | Configuration in the terminal |
 | --- | --- |

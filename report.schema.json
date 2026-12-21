@@ -83,6 +83,26 @@
           }
         }
       }
+    },
+    "factor": {
+      "enum": [
+        "configuration",
+        "input_shift",
+        "contract",
+        "dependency",
+        "authorization",
+        "authentication",
+        "permission",
+        "rate_limiting",
+        "api_failure",
+        "cpu_saturation",
+        "pool_exhaustion",
+        "connection_failure",
+        "network_timeout",
+        "network_latency",
+        "discovery_failure",
+        "write_rejection"
+      ]
     }
   },
   "type": "object",
@@ -291,13 +311,7 @@
           "type": "array",
           "uniqueItems": true,
           "items": {
-            "enum": [
-              "configuration",
-              "input_shift",
-              "contract",
-              "dependency",
-              "authorization"
-            ]
+            "$ref": "#/$defs/factor"
           }
         },
         "evidence_ids": {
@@ -343,13 +357,7 @@
             "type": "array",
             "uniqueItems": true,
             "items": {
-              "enum": [
-                "configuration",
-                "input_shift",
-                "contract",
-                "dependency",
-                "authorization"
-              ]
+              "$ref": "#/$defs/factor"
             }
           },
           "statement": {
@@ -485,13 +493,7 @@
             ],
             "properties": {
               "factor": {
-                "enum": [
-                  "configuration",
-                  "input_shift",
-                  "contract",
-                  "dependency",
-                  "authorization"
-                ]
+                "$ref": "#/$defs/factor"
               },
               "at": {
                 "type": "string",

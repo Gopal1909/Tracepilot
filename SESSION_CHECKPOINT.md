@@ -1,4 +1,35 @@
-# TracePilot | Level 1 · Phase 3B local investigations
+# TracePilot | Level 1 · Phase 3C continuous monitoring
+
+Starting point `team-progress` at `cd723e4`. Continue on that branch under [AGENTS.md](AGENTS.md). Keep `phase-2b` as a checkpoint.
+
+## Run the judge demonstration
+
+Start `python -B service.py`, open [the local console](http://127.0.0.1:8766/) on the same computer and choose **Live monitoring**. See [the judge walkthrough](README.md#judge-walkthrough). The default seeded platform starts running before the browser connects. At 5×, the first two default signals open around 26–27 seconds after startup and clear around 42–43 seconds. Use **Setup** to restart from healthy conditions. The original manual mode and the 11-case recorded gallery remain available. The offline file command is still `python -B dashboard.py`.
+
+## What changed
+
+- `platform_sim.py` models parallel request preconditions, ingestion, transformation, worker scheduling, database checkout and writes, analytics, cached tracking requests and monitoring. The operator can schedule or inject expiring synthetic faults. Only the simulator changes its state.
+- `monitoring.py` manages four objective detectors, warm-up, deduplication and recovery. Two offline workers process independently scoped alerts. Up to four jobs may be admitted including running jobs. Overload or a failed investigation is displayed without a diagnosis. A restart isolates the new session from old workers. Reset or shutdown discards the in-memory history.
+- `diagnostics.py` extends `investigation.investigate` with normalized operation alerts. It validates read-only envelopes, scopes sources, checks current target counters and follows same-batch waits on time-valid paths. It reuses the temporal, confidence, schema-change, replay and withdrawal machinery. Single and multiple factors are supported. The label generator stays in `evaluate_monitor.py` outside the solver.
+- `service.py`, `console.html`, `monitor.html` and `view.html` expose the new mode, counters, linked reports and monitoring controls. The service is local and unauthenticated. Never expose it to a network. The browser polls current state and preserves the actual execution timestamps in reports. The report records evidence at detection. Later recovery belongs to the session history.
+- Autonomous investigation never calls a model, including on a server that separately authorizes manual Gemini use. No provider traffic, billing changes, production access or automatic remediation were used for this work.
+
+## Verified from a clean export
+
+- `python -B -S -m unittest -v` passed **206/206** tests on Python 3.12.14. The 186 previous tests remain unchanged. Twenty new tests cover timing, noise, recovery, changed paths, contradictory evidence, ID isolation, concurrent reports, shutdown, restart and the operator boundary.
+- `python -B -S evaluate.py` and `python -B -S evaluate.py --suite robustness` retained exact diagnoses with proof for 9/9 and 44/44 cases under A. D_rules retained 6/9 and 32/44. No live provider arms were run.
+- `python -B -S evaluate_monitor.py` ran 72 synthetic trials. Detector precision was 60/63 with recall 60/60. All three stale alerts were dismissed. The verifier recovered 54/54 attributable factor sets and withheld a cause on 6/6 unresolved cases. See [the protocol, timings and resource figures](EVALUATION.md#continuous-monitoring).
+- A clean startup without generated output, fault commands or manual investigations produced two reports and recovered at sample 43. Ctrl+C exited cleanly. `check_monitor.py` exercised Chromium across 320, 390, 820 and 1440 CSS pixels, including fault propagation, inspection, withdrawal, recovery, restart and concurrent reports. `check_service.py` passed its manual and recorded workflow.
+- JSON Schema and browser checks covered 21 monitoring reports plus the gallery and one manual export. Across 170 original and reverified views, 15,599 citation clicks resolved to the expected records. Generated artifacts stay outside Git.
+
+## Open limitations
+
+The synthetic platform uses fixed service objectives, simple lot scheduling, aggregate counters and explicit causal links. Cases cover selected simultaneous faults. A continuing breach of one objective produces one detection-time investigation. A new mechanism during that same open window does not start another investigation. The original changing-cause replay remains available in the existing workflows. Missing traces, partial failures outside the supported counter patterns and unknown mechanisms may require abstention. A normalized snapshot provides a logical boundary within the local process. There is no process sandbox for monitoring. The trials are development checks. Independent evaluation, real connectors, long-duration load, physical phones and authenticated providers remain unverified.
+
+---
+
+
+# Historical record | Phase 3B local investigations
 
 Baseline `team-progress` at `43d9913`. Continue on this branch following [AGENTS.md](AGENTS.md). The Phase 2B checkpoint remains on `phase-2b`.
 

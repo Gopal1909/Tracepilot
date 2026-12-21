@@ -3,7 +3,8 @@ from time import perf_counter
 from typing import Protocol
 from http.client import HTTPException
 from engine import is_bad, ids, DuplicateID, baseline
-from engine import clean_alert,retrieve,verify,paths,PURPOSE,utc,TOOLS
+import diagnostics
+from engine import retrieve,verify,paths,PURPOSE,utc,TOOLS
 from planner import Planner
 from temporal import Lineage, throughput
 
@@ -43,12 +44,13 @@ def publish(report, data, decisions):
                               for r in rows if r["id"] in cited)
 
 
-def challenge(alert,data, *, replay_enabled=True, record=False):
+def challenge(alert,data, *, replay_enabled=True, record=False, verifier=verify, purposes=PURPOSE):
     """Rerun just the verifier. No model requests, simulator controls or writes."""
     def result(trimmed):
-        report,replay=verify(alert,trimmed,replay_enabled=replay_enabled)
-        publish(report, trimmed, [])
-        report["actions"] = [dict(tool=k, purpose=PURPOSE[k], result=f"{len(v)} retained records")
+        report,replay=verifier(alert,trimmed,replay_enabled=replay_enabled)
+        if verifier is verify:
+            publish(report, trimmed, [])
+        report["actions"] = [dict(tool=k, purpose=purposes[k], result=f"{len(v)} retained records")
                              for k, v in trimmed.items()]
         # Never replay the original provider conversation, actions, or citations.
         usage = dict(mode="withdrawal", execution="reverification", decisions=[], proposal_review=None,
@@ -67,7 +69,7 @@ def challenge(alert,data, *, replay_enabled=True, record=False):
     if any(r["component"] not in all_paths for r in data.get("changes",[])):
         relevant=[c for c in data["changes"] if c["component"] in all_paths]
         variants["Unrelated changes"]=result(dict(data,changes=relevant))
-    for source in ("changes","runs","contracts","lineage","metrics"):
+    for source in ("changes","runs","contracts","lineage","metrics","resources"):
         if source in data:
             variants[source]=result({k:v for k,v in data.items() if k!=source})
     return variants
@@ -141,11 +143,14 @@ def investigate(read: ReadSource, planner=None, *, alert_source: AlertSource | N
     policy=planner or Planner()
     if policy.calls or policy.decisions:
         raise ValueError("Use a fresh planner for each alert")
-    alert=clean_alert(alert_source() if alert_source else read("alert"))
+    alert=diagnostics.normalize_alert(alert_source() if alert_source else read("alert"))
 
     def emit(stage, detail, **fields):
         if on_event is not None:
             on_event(stage, detail, **fields)
+
+    if alert["metric"] != "reported_lag_minutes":
+        return diagnostics.run(read, alert, policy, tool_budget, replay_enabled, record, emit, challenge)
 
     emit("alert", f"{alert['target']} · reported lag {alert['observed']} min")
     data={}

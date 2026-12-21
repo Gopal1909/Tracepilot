@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import threading
@@ -16,6 +17,8 @@ import demo
 import probe
 from investigation import investigate
 from lab import VARIANTS
+from monitoring import Monitor
+from platform_sim import FAULTS
 from planner import Planner
 from providers import settings, strict_json
 from snapshots import MAX_UPLOAD, parse_snapshot, require, samples
@@ -83,7 +86,9 @@ def console(enabled):
     page = demo.render(dashboard.build()).replace("connect-src 'none'", "connect-src 'self'", 1)
     controls = (HERE / "console.html").read_text(encoding="utf8")
     controls = controls.replace("__MODEL_ENABLED__", json.dumps(enabled))
-    return page.replace("</body>", controls+"\n</body>").encode()
+    live = (HERE / "monitor.html").read_text(encoding="utf8")
+    live = live.replace("__FAULTS__", json.dumps(FAULTS))
+    return page.replace("</body>", controls+live+"\n</body>").encode()
 
 
 class Console(ThreadingHTTPServer):
@@ -100,7 +105,13 @@ class Console(ThreadingHTTPServer):
         self.files = samples()
         self.files["/"] = console(bool(attempts))
         super().__init__(("127.0.0.1", port), Handler)
+        self.monitor = Monitor()
         self.hosts = {f"127.0.0.1:{self.server_port}", f"localhost:{self.server_port}"}
+
+    def server_close(self):
+        if hasattr(self, "monitor"):
+            self.monitor.close()
+        super().server_close()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -130,8 +141,26 @@ class Handler(BaseHTTPRequestHandler):
         return (len(self.headers.get_all("Host", [])) == 1 and
                 self.headers["Host"] in self.server.hosts)
 
+    def respond(self, data, mime="application/json"):
+        wire = (json.dumps(data, allow_nan=False) if mime == "application/json" else data).encode()
+        self.headers_for(200, mime, len(wire))
+        self.end_headers()
+        self.wfile.write(wire)
+
     def do_GET(self):
-        if not self.local() or self.path not in self.server.files:
+        if not self.local():
+            return self.fail(404, "Unknown endpoint.")
+        if self.path == "/monitor":
+            return self.respond(self.server.monitor.state())
+        match = re.fullmatch(r"/incidents/([0-9a-f]{16})[.](html|json)", self.path)
+        if match:
+            bundle = self.server.monitor.report(match[1])
+            if not bundle:
+                return self.fail(404, "Report unavailable or expired.")
+            if match[2] == "html":
+                return self.respond(demo.render(bundle), "text/html")
+            return self.respond(bundle)
+        if self.path not in self.server.files:
             return self.fail(404, "Unknown endpoint.")
         page = self.server.files[self.path]
         self.headers_for(200, "text/html" if self.path == "/" else "application/json", len(page))
@@ -148,8 +177,22 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write((line+"\n").encode())
         self.wfile.flush()
 
+    def simulation(self, raw):
+        control = strict_json(raw.decode("utf8"))
+        require(isinstance(control, dict))
+        if set(control) == {"fault"}:
+            require(control["fault"] in FAULTS)
+            self.server.monitor.inject(control["fault"])
+        else:
+            require(set(control) == {"seed", "speed", "automatic"})
+            require(type(control["seed"]) is int and 0 <= control["seed"] <= 999999)
+            require(type(control["speed"]) is int and control["speed"] in (5, 10, 25))
+            require(type(control["automatic"]) is bool)
+            self.server.monitor.restart(**control)
+        return self.respond({"ok": True})
+
     def do_POST(self):
-        if (not self.local() or self.path != "/investigate" or
+        if (not self.local() or self.path not in ("/investigate", "/simulation") or
                 self.headers.get_all("Origin") != ["http://"+self.headers["Host"]] or
                 self.headers.get("X-TracePilot") != "investigate"):
             return self.fail(403, "Only the local dashboard can start a run.")
@@ -161,6 +204,9 @@ class Handler(BaseHTTPRequestHandler):
             require(0 < size <= MAX_BODY)
             raw = self.rfile.read(size)
             require(len(raw) == size)
+            if self.path == "/simulation":
+                require(size <= 256)
+                return self.simulation(raw)
             options = parse_request(raw)
         except (ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError, OSError):
             return self.fail(400, "Invalid request. Check the public snapshot format, fields, counts, IDs and UTC times.")

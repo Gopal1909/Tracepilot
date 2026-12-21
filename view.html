@@ -366,8 +366,8 @@ const select=(id,label,options,current,symbol)=>html`<label class="select">${sym
 const empty=text=>html`<p class="pad muted">${text}</p>`
 const modes={scripted:'Scripted planner',offline_rules:'Offline rules',provider_response:'Provider response',loopback_unverified:'Local gateway · unverified',fallback:'Policy fallback',reverification:'Evidence recheck'}
 const sections={overview:['grid','Overview'],replay:['lab','Replay lab'],timeline:['timeline','Timeline'],hypotheses:['rank','Hypotheses'],evidence:['search','Evidence'],safety:['read','Safety & usage']}
-const sourceNames={alert:'Alert',metrics:'Metrics',lineage:'Dependencies',runs:'Job runs',changes:'Change history',contracts:'Contracts','Unrelated changes':'Unrelated changes'}
-const names={configuration:'Configuration',input_shift:'Input shift',contract:'Data contract',dependency:'Dependency',authorization:'Authorization',refusal:'Request refusal',unclassified:'Other mechanisms',throughput:'Throughput'}
+const sourceNames={alert:'Alert',metrics:'Metrics',lineage:'Dependencies',runs:'Job runs',resources:'Operation counters',changes:'Change history',contracts:'Contracts','Unrelated changes':'Unrelated changes'}
+const names={cpu_saturation:'CPU saturation',api_failure:'API failure',configuration:'Configuration',input_shift:'Input shift',contract:'Data contract',dependency:'Dependency',authorization:'Authorization',refusal:'Request refusal',unclassified:'Other mechanisms',throughput:'Throughput'}
 const label=k=>names[k]||nice(k)
 const initial=JSON.parse($('data').textContent)
 const cases=[initial,...initial.gallery||[]]
@@ -406,6 +406,7 @@ function summary(){
       return `${ep[0].causes.map(label).join(' and ')} initiated the failure at ${ep[0].component}. ${ep[1].causes.map(label).join(' and ')} sustained it at ${ep[1].component}.`
     return `Supported contributors include ${ca.map(label).join(' and ')} across ${uniq(ep.map(x=>x.component)).join(', ')}.`
   }
+  if(ca.length&&ep.length)return 'Supported contributors include '+ca.map(label).join(' and ')+'. '+r.finding.statement
   return r.finding.statement+(r.verdict==='incident'?' '+(r.diagnosis.kind==='ambiguous'?'The evidence supports competing explanations.':'The cause remains unresolved.'):'')
 }
 function spark(node){
@@ -418,9 +419,17 @@ function spark(node){
   <title>${node} · rows per run · ${values.join(' / ')}</title><path d="${line}V30H0Z" fill="currentColor" opacity=".09"/>
   <path d="${line}" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="95" cy="${points.at(-1)[1]}" r="3" fill="currentColor"/></svg>`
 }
+const signalInfo={
+  delivery_delay_seconds:['Delivery delay','s',m=>(Date.parse(m.at)-Date.parse(m.last_write_utc))/1000],
+  latency_ms:['Response time','ms',m=>m.duration_ms],
+  loss_percent:['Delivery loss','%',m=>100*(m.expected-m.delivered)/m.expected],
+  error_percent:['Request errors','%',m=>100*m.errors/m.requests]
+}
+const signalText=a=>signalInfo[a.metric]?signalInfo[a.metric][0]+' · '+num(a.observed)+' '+signalInfo[a.metric][1]:'Reported lag · '+a.observed+' min'
 function overviewStats(){
   const {alert:a,confidence_detail:grades}=r
-  const measured=list('metrics').find(x=>r.finding.evidence_ids.includes(x.id)&&x.last_write_utc)
+  const measured=list('metrics').find(x=>r.finding.evidence_ids.includes(x.id)&&x.component===a.target&&(signalInfo[a.metric]||x.last_write_utc))
+  const [metric,unit,read]=signalInfo[a.metric]||[]
   const lag=measured?(Date.parse(a.at)-Date.parse(measured.last_write_utc))/60000:null
   const episode=r.episodes.find(e=>e.role!=='recovered')
   const output=list('runs').find(x=>episode?.component===x.component&&episode.evidence_ids.includes(x.id)&&x.at===episode.at&&x.rows_in&&x.rows_out!=null)
@@ -428,8 +437,8 @@ function overviewStats(){
   const level=grades.incident.level
   const n={high:3,medium:2,low:1}[level]||0
   return html`<section class="metrics panel" aria-label="Incident measurements">
-    ${stat('clock','Measured lag',lag==null?'Unknown':html`<span>${num(lag)} min <small>/ ${num(a.threshold)} min limit</small></span>`)}
-    ${output?stat('output','Batch output',html`<span>${num(output.rows_out)} <small>/ ${num(output.rows_in)} in</small></span>${spark(output.component)}`):stat('db','Affected target',html`<code>${a.target}</code>`)}
+    ${metric?stat('pulse',metric,measured?html`<span>${num(read(measured))} ${unit} <small>/ ${num(a.threshold)} ${unit} limit</small></span>`:'Unknown'):stat('clock','Measured lag',lag==null?'Unknown':html`<span>${num(lag)} min <small>/ ${num(a.threshold)} min limit</small></span>`)}
+    ${output?stat('output',output.http_status?'Request output':'Batch output',html`<span>${num(output.rows_out)} <small>/ ${num(output.rows_in)} in</small></span>${spark(output.component)}`):stat('db','Affected target',html`<code>${a.target}</code>`)}
     ${stat('layers','Failure domain',r.domain)}
     ${stat('read','Verdict confidence',html`<span class="level ${n===3?'teal':'amber'}">${[1,2,3].map(i=>html`<i class="${i>n?'off':''}"></i>`)}</span>${nice(level)}`)}
   </section>`
@@ -445,7 +454,7 @@ function draw(){
     ${cases.length>1&&cases.includes(base)?select('scenario','Judge demo scenario',cases.map((c,i)=>[i,hidden&&c===base?'Evidence recheck':c.title]),cases.indexOf(base),'layers'):''}`)
   put('intro',html`${hidden?html`<div class="banner spread" role="status">${sourceNames[hidden]} hidden · Reverified${btn('reset','Restore original','restart')}</div>`:''}
     <section class="intro">
-    <div class="line title"><h1>${nice(a.target)} ${confirmed?'delay':'alert'}</h1>
+    <div class="line title"><h1>${nice(a.target)} ${confirmed?(signalInfo[a.metric]?signalInfo[a.metric][0].toLowerCase():'delay'):'alert'}</h1>
       <span class="compact">${pill(html`<span id="verdict">${nice(r.verdict)}</span>`,confirmed?'red':r.verdict==='false_alarm'?'teal':'amber')}
         ${r.severity==='none'?'':pill(nice(r.severity)+' severity',r.severity==='high'?'red':'amber','output')}</span><span class="mobile-only">${icon('flask')}${sim?'Simulated':base.usage.data_origin?'Snapshot':'Recorded'}</span></div>
       <div class="action">${btn('withdraw','Withdraw evidence','remove')}${btn('play',hidden?'Replay recheck':'Play investigation','play','primary')}</div>
@@ -481,8 +490,8 @@ function activeEdges(at){
   const t=Date.parse(at)
   return list('lineage').filter(e=>Date.parse(e.at)<=t&&(!e.valid_until||t<Date.parse(e.valid_until)))
 }
-function layout(edges){
-  const nodes=uniq(edges.flatMap(e=>[e.component,e.downstream]).concat(r.alert.target))
+function layout(edges,target=r.alert.target){
+  const nodes=uniq(edges.flatMap(e=>[e.component,e.downstream]).concat(target))
   const depths=new Map(nodes.map(n=>[n,0])), incoming=new Map(depths),outgoing=new Map()
   for(const {component:a,downstream:b} of edges){
     incoming.set(b,incoming.get(b)+1)
@@ -514,7 +523,7 @@ function nodeState(n){
   if(ep?.role==='recovered')return [symbol,'teal','Recovered']
   if(ep)return [symbol,'red',ep.causes.length?nice(ep.role):'Observed failure']
   if(target&&r.verdict==='incident')return [symbol,'amber','Affected target']
-  if(target&&r.verdict==='false_alarm')return [symbol,'teal','Fresh target']
+  if(target&&r.verdict==='false_alarm')return [symbol,'teal',signalInfo[r.alert.metric]?'Within limit':'Fresh target']
   if(run?.outcome==='blocked')return [symbol,'amber','Blocked']
   if(run?.http_status>=400||run?.outcome==='failed')return [symbol,'red','Failed']
   if((run?.outcome==='success'&&run.rows_out>0)||(run?.http_status>=200&&run.http_status<300))return [symbol,'teal','Successful']
@@ -529,8 +538,8 @@ function graph(wide){
   const vertical=matchMedia('(max-width:660px)').matches
   const span=Math.max(...groups.map(g=>g.length))
   const pitch=span>1?132:72
-  const height=vertical?groups.length*pitch+20:span*139+(matchMedia('(min-width:1031px) and (max-height:950px)').matches?12:45)
-  const width=vertical?span*138:groups.length*151
+  const height=vertical?groups.length*pitch+20:span>2?span*116+26:span*139+(matchMedia('(min-width:1031px) and (max-height:950px)').matches?12:45)
+  const width=vertical?span*138:groups.length*(groups.length>=6?128:151)
   const choose=times.length>1?select(wide?'large-time':'graph-time','Dependency snapshot in UTC',times.map(t=>{
     const ep=r.episodes.find(e=>e.at===t)
     const status=t===r.alert.at?'Alert':ep?nice(ep.role):'Failure'
@@ -544,7 +553,7 @@ function graph(wide){
       const pos=(i+.5)/groups.length,slot=(j+.5)/group.length
       const left=vertical?slot:pos
       const top=vertical?10+pitch*(i+.5):slot*(height-30)
-      return html`<button data-act="node" data-value="${n}" class="node ${tone} ${span>1?'split':''}" style="left:${left*100}%;top:${top}px;${vertical?(span===1?'':'width:'+92/span+'%'):'height:52px;justify-content:flex-start;width:148px'}">
+      return html`<button data-act="node" data-value="${n}" class="node ${tone} ${span>1?'split':''}" style="left:${left*100}%;top:${top}px;${vertical?(span===1?'':'width:'+92/span+'%'):'height:52px;justify-content:flex-start;width:'+(groups.length>=6?126:148)+'px'}">
         <span class="node-icon">${icon(symbol)}${tone==='neutral'?'':html`<span class="status">${icon(tone==='teal'?'check':'bang')}</span>`}</span>
         <span><span class="mono">${n}</span><small>${status}</small></span>
       </button>`
@@ -589,8 +598,13 @@ function refreshGraph(){
 window.addEventListener('resize',refreshGraph)
 
 function detail(x){
-  if(x.source==='alert')return `Reported lag · ${x.record.observed} min`
+  if(x.source==='alert')return signalText(x.record)
   const o=x.record
+  if(x.source==='resources')return Object.entries(o).filter(([k])=>!['at','id','component','batch'].includes(k)).map(([k,v])=>nice(k)+' '+num(v)).join(' · ')
+  if(x.source==='metrics'&&signalInfo[r.alert.metric]&&o.component===r.alert.target){
+    const [name,unit,read]=signalInfo[r.alert.metric]
+    if(Number.isFinite(read(o)))return name+' · '+num(read(o))+' '+unit
+  }
   if(o.downstream)return o.component+' → '+o.downstream
   if(o.last_write_utc)return 'Last write · '+time(o.last_write_utc)+' UTC'
   if(o.latest_observed_write_utc)return 'Monitor reading · '+time(o.latest_observed_write_utc)+' UTC'
@@ -618,12 +632,13 @@ function timelineEvents(includeContext=false){
     else if(source==='runs'){
       if(o.retry_of)add('Retry · '+nice(o.outcome),'blue','restart',ep?nice(ep.role):'')
       else if(ep){
-        const title=ep.role==='recovered'?'Processing resumed':o.http_status?'Request failure':
+        const title=ep.role==='recovered'?'Processing resumed':o.http_status?(o.http_status>=400?'Request failure':'Response measured'):
           o.outcome==='failed'?'Job failed':o.rows_out===0?'No output rows':o.rows_out>0?'Output shortfall':'Job transition'
         add(title,ep.role==='recovered'?'teal':'red','pulse',nice(ep.role))
       }else if(o.outcome==='failed'||o.outcome==='blocked'||o.http_status>=400)add('Upstream failure','red','bang')
       else add(o.http_status?'Response received':'Job observation','teal','check')
-    }else if(source==='alert')add('Freshness alert','amber','alert')
+    }else if(source==='alert')add(signalInfo[o.metric]?'Objective breach':'Freshness alert','amber','alert')
+    else if(source==='resources')add('Operation counters',ep?'red':'blue','pulse',ep?nice(ep.role):'')
     else if(source==='metrics')add('Direct measurement','blue','clock')
   }
   return rows
@@ -867,7 +882,7 @@ function withdraw(focus){
   if(focus)modal.querySelector('[aria-pressed=true]').focus()
 }
 function recording(){
-  const items=[{name:'Alert received',text:'Reported lag of '+r.alert.observed+' minutes on '+r.alert.target,ids:['alert']}]
+  const items=[{name:'Alert received',text:signalText(r.alert)+' on '+r.alert.target,ids:['alert']}]
   for(const a of r.actions){
     const d=u.decisions.find(x=>x.tool===a.tool)
     const rev=d?.revision

@@ -58,6 +58,7 @@
     <div id="modebar" role="group" aria-label="Dashboard mode">
       <button id="fresh">New investigation</button>
       <button id="demo-mode">Recorded demonstration</button>
+      <button id="live-mode">Live monitoring</button>
     </div>
     <span class="compact meta" id="local">Local service · Read only</span>
   </div>
@@ -129,7 +130,7 @@
     ['throttle','Throttling'],['missing','Missing telemetry'],['retry','Failure and retry'],['monitor','Stale monitor']]
   let current=null, running=false, budget=5, active=true
   function prepend(id,symbol){$(id).insertAdjacentHTML('afterbegin',icon(symbol).value)}
-  for(const [id,symbol] of Object.entries({fresh:'pulse','demo-mode':'play',start:'play','log-heading':'timeline',local:'read',
+  for(const [id,symbol] of Object.entries({fresh:'pulse','demo-mode':'play','live-mode':'output',start:'play','log-heading':'timeline',local:'read',
       awaiting:'map',again:'restart',history:'timeline','save-json':'file','save-html':'code'}))prepend(id,symbol)
   put('setup-title',heading('change','Investigation settings'))
   put('input-origin',select('origin','Evidence source',[['lab','Synthetic lab'],['file','External JSON snapshot']],'lab','layers'))
@@ -163,11 +164,16 @@
     $('local').hidden=!$('tools').hidden
   }
   document.addEventListener('report-loaded',controls)
-  function switchMode(fresh,review=false){
+  function switchMode(fresh,review=false,live=false){
+    $('live-mode').setAttribute('aria-pressed',live)
+    if($('monitoring')){
+      $('monitoring').hidden=!live
+      document.dispatchEvent(new Event('monitor-visibility'))
+    }
     active=fresh
-    $('fresh').setAttribute('aria-pressed',fresh)
+    $('fresh').setAttribute('aria-pressed',fresh&&!live)
     $('demo-mode').setAttribute('aria-pressed',!fresh)
-    $('launch').hidden=!fresh||review
+    $('launch').hidden=!fresh||review||live
     main.hidden=fresh&&!review
     tab='overview'
     if(!main.hidden)load(fresh?current.result:initial)
@@ -178,6 +184,7 @@
     }
     window.scrollTo(0,0)
   }
+  $('live-mode').onclick=()=>{clearRun();switchMode(true,false,true)}
   $('fresh').onclick=()=>{clearRun();switchMode(true)}
   $('demo-mode').onclick=()=>switchMode(false)
   $('again').onclick=()=>{clearRun();switchMode(true)}
