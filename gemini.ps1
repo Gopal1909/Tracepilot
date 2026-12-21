@@ -30,14 +30,14 @@ Push-Location -LiteralPath $PSScriptRoot
 try {
     $env:TRACEPILOT_MODEL = $Model
     if ($Step -eq 'Smoke') {
-        python -B smoke.py --provider gemini --authorize-live-request
+        python -B -m tracepilot.smoke --provider gemini --authorize-live-request
         if ($LASTEXITCODE -ne 0) { throw 'No validated Gemini ranking.' }
     } elseif ($Step -eq 'Demo') {
-        python -B demo.py --case drift --seed 17 --at 2026-12-17T12:00:00Z --planner gemini --tool-budget $ToolBudget --authorize-provider-attempts $required
+        python -B -m tracepilot.demo --case drift --seed 17 --at 2026-12-17T12:00:00Z --planner gemini --tool-budget $ToolBudget --authorize-provider-attempts $required
         if ($LASTEXITCODE -ne 0) { throw 'Investigation failed.' }
     } else {
         # Known synthetic examples only. Freeze both prediction files before grading.
-        python -B evaluate.py --export-dev | Out-Null
+        python -B -m evaluation.evaluate --export-dev | Out-Null
         if ($LASTEXITCODE -ne 0) { throw 'Development export failed.' }
         $dest = Join-Path 'output' ('comparison-' + [guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Path $dest | Out-Null
@@ -46,14 +46,14 @@ try {
             Get-Content -LiteralPath "output/development/$part.jsonl" -TotalCount $Count |
                 Set-Content -LiteralPath "$dest/$part.jsonl" -Encoding utf8
         }
-        python -B benchmark.py "$dest/public.jsonl" --arm A --tool-budget $ToolBudget |
+        python -B -m evaluation.benchmark "$dest/public.jsonl" --arm A --tool-budget $ToolBudget |
             Set-Content -LiteralPath "$dest/A.jsonl" -Encoding utf8
         if ($LASTEXITCODE -ne 0) { throw 'Rules run failed.' }
-        python -B benchmark.py "$dest/public.jsonl" --arm $Arm --tool-budget $ToolBudget --provider gemini --authorize-provider-attempts $required |
+        python -B -m evaluation.benchmark "$dest/public.jsonl" --arm $Arm --tool-budget $ToolBudget --provider gemini --authorize-provider-attempts $required |
             Set-Content -LiteralPath "$dest/$Arm.jsonl" -Encoding utf8
         if ($LASTEXITCODE -ne 0) { throw 'Prediction failed. Check attempts before retrying.' }
         foreach ($name in 'A',$Arm) {
-            python -B scorecard.py "$dest/public.jsonl" "$dest/gold.jsonl" "$dest/$name.jsonl" |
+            python -B -m evaluation.scorecard "$dest/public.jsonl" "$dest/gold.jsonl" "$dest/$name.jsonl" |
                 Set-Content -LiteralPath "$dest/$name.json" -Encoding utf8
             if ($LASTEXITCODE -ne 0) { throw 'Scoring failed.' }
             $result = Get-Content -Raw -LiteralPath "$dest/$name.json" | ConvertFrom-Json

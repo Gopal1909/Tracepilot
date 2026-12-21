@@ -13,15 +13,15 @@ from time import perf_counter
 from types import SimpleNamespace
 
 import dashboard
-import demo
-import probe
-from investigation import investigate
-from lab import VARIANTS
-from monitoring import Monitor
-from platform_sim import FAULTS
-from planner import Planner
-from providers import settings, strict_json
-from snapshots import MAX_UPLOAD, parse_snapshot, require, samples
+from tracepilot import demo
+from tracepilot import probe
+from tracepilot.investigation import investigate
+from tracepilot.lab import VARIANTS
+from tracepilot.monitoring import Monitor
+from tracepilot.platform_sim import FAULTS
+from tracepilot.planner import Planner
+from tracepilot.providers import settings, strict_json
+from tracepilot.snapshots import MAX_UPLOAD, parse_snapshot, require, samples
 
 HERE = Path(__file__).resolve().parent
 MAX_BODY = MAX_UPLOAD * 2 + 1024
@@ -84,9 +84,9 @@ def execute(options, planner, send):
 def console(enabled):
     # Only the service shell gets a same-origin connection. Exported HTML remains offline.
     page = demo.render(dashboard.build()).replace("connect-src 'none'", "connect-src 'self'", 1)
-    controls = (HERE / "console.html").read_text(encoding="utf8")
+    controls = (HERE / "web" / "console.html").read_text(encoding="utf8")
     controls = controls.replace("__MODEL_ENABLED__", json.dumps(enabled))
-    live = (HERE / "monitor.html").read_text(encoding="utf8")
+    live = (HERE / "web" / "monitor.html").read_text(encoding="utf8")
     live = live.replace("__FAULTS__", json.dumps(FAULTS))
     return page.replace("</body>", controls+live+"\n</body>").encode()
 

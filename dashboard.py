@@ -1,12 +1,12 @@
 """Build a portable, synthetic judge demonstration. No providers or web server."""
 from pathlib import Path
 
-from demo import render
-from investigation import investigate
-from lab import CASES, Lab, parse_time
-from planner import Planner
-from robustness import controls
-from stub_demo import scripted
+from tracepilot.demo import render
+from tracepilot.investigation import investigate
+from tracepilot.lab import CASES, Lab, parse_time
+from tracepilot.planner import Planner
+from evaluation.robustness import controls
+from tracepilot.stub_demo import scripted
 
 
 def recordings():
