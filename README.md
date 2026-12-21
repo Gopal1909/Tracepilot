@@ -1,4 +1,4 @@
-# TracePilot | Level 1 · Phase 3A
+# TracePilot | Level 1 · Phase 3B
 
 TracePilot investigates a freshness alert with read-only evidence. It checks whether data is actually late, traces the affected dependencies and tests explanations against observed runs. A successful job with 120 rows in and zero out can reflect a filter change, a shift in the arriving data, or both. The investigator can confirm a delay while withholding a unique explanation. It checks which dependencies existed at each event, distinguishes lower traffic from partial processing loss and reports changes of mechanism over time.
 
@@ -6,9 +6,32 @@ This is a synthetic practice system for the [IIT Madras FedEx SMART Center Hacka
 
 [Architecture audit and derivation](AUDIT.md) · [Evaluation and external case format](EVALUATION.md) · [Verification record](SESSION_CHECKPOINT.md)
 
-## Run the dashboard
+## Run a fresh investigation
 
-From the repository root on `team-progress`, run the following command with Python 3.10+ and standard-library SQLite.
+From the root of `team-progress` with Python 3.10+ and standard-library SQLite, run
+
+```text
+python -B service.py
+```
+
+Open **[http://127.0.0.1:8766/](http://127.0.0.1:8766/)** in a current browser on the same computer. Stop with Ctrl+C. Use `--port 8767` if needed. The service binds to IPv4 loopback, accepts one investigation at a time and runs offline by default. Keep it on a trusted local machine. Other local processes can reach the port. Do not forward it or expose it to a network.
+
+1. In **New investigation**, choose **Synthetic lab** and a random incident or a category. Try **Joint contributors** with four reads, then **Start investigation**. Every synthetic run starts a separate lab with fresh timestamps, names, batch composition and fault parameters. Random selection covers ten known development categories. It provides no independent evaluation or access to production.
+2. Follow **Execution log**. The operator receives actual UTC events as Python completes each step. Elapsed time starts before the lab launches. The incident timeline uses source timestamps. A quick run can finish within one browser frame. Rankings, revisions and replay appear only when performed. Three to five source reads are allowed in addition to the alert. Verification can stop early.
+3. Select **Inspect diagnosis**. Open **Replay lab** and withdraw change history. Restore the original to export JSON or offline HTML. The full export contains this run's observations, proof, execution events, usage and original plus reverified views. It omits raw input files, case labels, provider prompts and raw responses. The **Safety & usage** duration measures investigation work separately from lab startup. **Play investigation** is recorded playback.
+4. Try **Changing root causes**, then **Missing telemetry**. Compare the explanation and confidence. **New run** clears the displayed result. Save any exports you need before starting another run. **Recorded demonstration** switches to the original 11 cases.
+
+### Use a JSON snapshot
+
+Select **External JSON snapshot**. Download one of the three sample files, select it in the file chooser and start the run. **Filter sample** supports a replay. **Throughput** shows unexpectedly low yield. **Unknown fault** demonstrates missing decisive evidence. Uploaded observations always use offline rules, including when server-side Gemini is authorized.
+
+Use one UTF-8 JSON object with `id` and `snapshot` following [Public observations](EVALUATION.md#public-observations). The service accepts up to 256 KiB and 256 records in total. Use only the documented structural fields, unique opaque IDs and consistent UTC times at or before the alert. Omit unavailable sources or declare a gap. The importer rejects extra fields, duplicate keys, answer labels, arbitrary text, unsupported counts and inconsistent envelopes before investigation, even for sources beyond the read budget. It accepts no executable instructions, destination URLs or server file paths. CLI evaluation files with extra free text or multiple JSONL cases need normalization first.
+
+Use de-identified inputs only. Structural validation cannot identify all personal names or sensitive business labels. The service holds a run in memory and writes no history. Exported evidence retains the normalized identifiers that you supply. Keep downloads private as appropriate.
+
+## Offline dashboard
+
+For a portable recorded demonstration, run
 
 ```text
 python -B dashboard.py
@@ -26,7 +49,7 @@ The selector in the header switches between 11 recorded synthetic investigations
 4. In **False alarm and recovery**, withdraw job runs. The linked retry disappears. The direct watermark still rules out the lag alarm. In **Insufficient evidence**, compare confidence in the delay with confidence in any particular cause.
 5. Switch to **Scripted investigation**. **Hypotheses** shows the change of leader after the job read. Use **Play investigation** to step through the recorded decisions. Pause, restart or jump to an individual read. **Safety & usage** distinguishes scripted calls from actual provider attempts.
 
-The timestamp on a node map selects the dependency snapshot. Component status uses observed events through that time. Target status reflects the alert-time verdict. The explorer distinguishes cited records from retrieved context. A withdrawal compares one omitted category with the original. The browser loads results already recomputed by the Python verifier for each variant. It never spends another read. Playback presents saved actions followed by verified episodes and the verdict, with illustrative timing. There is no live investigation service or remediation action in the dashboard.
+The timestamp on a node map selects the dependency snapshot. Component status uses observed events through that time. Target status reflects the alert-time verdict. The explorer distinguishes cited records from retrieved context. A withdrawal compares one omitted category with the original. The browser loads results already recomputed by the Python verifier for each variant. It never spends another read. Playback presents saved actions followed by verified episodes and the verdict, with illustrative timing. The portable gallery needs no service. All modes remain read-only with no remediation actions.
 
 ### Run individual reports and checks
 
@@ -47,7 +70,10 @@ Optional extended validation uses separately installed jsonschema and Playwright
 
 ```text
 python -B check_reports.py output/dashboard.html --schema --browser
+python -B check_service.py
 ```
+
+The second command starts an offline console on a temporary loopback port and tests a full browser workflow. It writes synthetic screenshots and example downloads under `output/live-review/`.
 
 `investigate(..., record=True)` lets the report builders retain normalized observations from the actual reads, including context outside the proof. The default remains off. The structured v0.3 report and its citations stay separate. Each withdrawal has its own retained snapshot. **Withdrawal changes the displayed evidence only.** The file still contains the original snapshot and all alternatives. Use sanitized synthetic inputs and keep generated reports out of Git.
 
@@ -68,6 +94,8 @@ Read `report.diagnosis.kind` and `report.diagnosis.causes` for the structured re
 
 | Component | Responsibility |
 | --- | --- |
+| `service.py` and `console.html` | Serve the loopback UI, launch a fresh investigation and stream actual events as newline-delimited JSON. Each request gets a new planner, run ID and evidence store. |
+| `snapshots.py` | Validate public JSON, strip the case ID and provide three synthetic input samples. |
 | `lab.py` and `demo.py` | The operator selects a synthetic exercise. A separate process owns the in-memory SQLite pipeline and a frozen alert-time snapshot. Only the lab writes to the simulated system. |
 | `probe.py` | Fixed loopback GETs for the alert and five evidence sources. No redirects, arbitrary URLs, SQL, shell, live feed or repair operations. |
 | `investigation.py` | Compare direct freshness with the alert, follow upstream edges, choose bounded reads and repeat verification as evidence arrives. |
@@ -109,13 +137,24 @@ A uses rules with replay. D_rules turns replay off. These measurements isolate t
 
 ## Optional provider setup
 
-No authenticated endpoint was exercised during Phase 2B or Phase 3A. Use approved synthetic data only. Confirm the competition rules, service authorization, model availability, quota and cost cap before any provider request. A local gateway may forward requests or charge for them. Keep credentials outside the project, prompts, command literals and reports.
+No authenticated endpoint was exercised during Phases 2B, 3A or 3B. Use approved synthetic data only. Confirm the competition rules, service authorization, model availability, quota and cost cap before any provider request. A local gateway may forward requests or charge for them. Keep credentials outside the project, prompts, command literals and reports.
 
 | Planner | Configuration in the terminal |
 | --- | --- |
 | `gemini` | `TRACEPILOT_MODEL` and `GEMINI_API_KEY`. Uses [Google's OpenAI compatibility endpoint](https://ai.google.dev/gemini-api/docs/openai). |
 | `openai` | `TRACEPILOT_MODEL`, `TRACEPILOT_API_KEY` and an authorized HTTPS `TRACEPILOT_BASE_URL` including the API prefix, typically ending in /v1. The client appends /chat/completions. |
 | `local` | `TRACEPILOT_MODEL`, `TRACEPILOT_LOCAL_PORT` and optionally `TRACEPILOT_LOCAL_KEY`. Uses 127.0.0.1 and /v1/chat/completions. |
+
+### Optional Gemini console
+
+Only after authorizing the external requests, use a PowerShell process with `GEMINI_API_KEY` already provisioned outside the project. To test the connection first, run the one-request smoke command below. Stop if it fails. With an available, approved model, start the console separately.
+
+```powershell
+$env:TRACEPILOT_MODEL = 'gemini-3.5-flash-lite'
+python -B service.py --authorize-gemini-attempts 2
+```
+
+Select **Synthetic lab** and **Input drift**, choose four reads and check **Use authorized Gemini guidance for this run**. The checkbox resets after each run. The service cap is one or two provider attempts across the entire server process, including failures. Restarting with authorization creates a new cap. The smoke check has its own cost and budget. No secrets go in the browser. Only structured, redacted synthetic context goes to the provider. **Safety & usage** shows provider attempts, accepted choices, tokens when reported and any fallback. An accepted ranking still requires deterministic verification. A run can need zero model calls. Restart without the flag for fully offline use.
 
 ### Local Gemini workflow
 

@@ -441,13 +441,13 @@ function draw(){
   const strength=r.root_cause?'Cause confidence · '+nice(r.confidence_detail.root_cause.level):
     levels.length?'Factor confidence · '+levels.map(nice).join(' / '):confirmed?'Cause unresolved':''
   put('tools',html`<span class="meta compact">${icon('read')}Read only</span>
-    <span class="meta compact">${icon('flask')}${sim?'Simulated data':'Recorded report'}</span>
-    ${cases.length>1?select('scenario','Judge demo scenario',cases.map((c,i)=>[i,hidden&&c===base?'Evidence recheck':c.title]),cases.indexOf(base),'layers'):''}`)
+    <span class="meta compact">${icon('flask')}${sim?'Simulated data':base.usage.data_origin||'Recorded report'}</span>
+    ${cases.length>1&&cases.includes(base)?select('scenario','Judge demo scenario',cases.map((c,i)=>[i,hidden&&c===base?'Evidence recheck':c.title]),cases.indexOf(base),'layers'):''}`)
   put('intro',html`${hidden?html`<div class="banner spread" role="status">${sourceNames[hidden]} hidden · Reverified${btn('reset','Restore original','restart')}</div>`:''}
     <section class="intro">
     <div class="line title"><h1>${nice(a.target)} ${confirmed?'delay':'alert'}</h1>
       <span class="compact">${pill(html`<span id="verdict">${nice(r.verdict)}</span>`,confirmed?'red':r.verdict==='false_alarm'?'teal':'amber')}
-        ${r.severity==='none'?'':pill(nice(r.severity)+' severity',r.severity==='high'?'red':'amber','output')}</span><span class="mobile-only">${icon('flask')}${sim?'Simulated':'Recorded'}</span></div>
+        ${r.severity==='none'?'':pill(nice(r.severity)+' severity',r.severity==='high'?'red':'amber','output')}</span><span class="mobile-only">${icon('flask')}${sim?'Simulated':base.usage.data_origin?'Snapshot':'Recorded'}</span></div>
       <div class="action">${btn('withdraw','Withdraw evidence','remove')}${btn('play',hidden?'Replay recheck':'Play investigation','play','primary')}</div>
     <p id="summary">${summary()}</p>
     <div class="line meta" style="margin-top:10px">${icon('clock')}${date(a.at)} · ${time(a.at)} UTC <span>·</span> ${mode()}
@@ -456,6 +456,7 @@ function draw(){
   put('footer',html`<div class="compact">${icon('read')} Read only · Human approval required for any action</div><span>${mode()} · ${u.tool_calls} evidence reads · ${u.provider_attempts} provider attempts</span>`)
   show(tab)
   connect()
+  document.dispatchEvent(new Event("report-loaded"))
 }
 function show(key){
   tab=key
@@ -774,8 +775,17 @@ function filterRecords(){
   put('records',matches.length?matches.map(row):empty('No matching records. Try another source or search.'))
   put('matches',matches.length+' of '+records.length+' records')
 }
+function eventHistory(){
+  if(!view.events)return ''
+  return html`<section class="panel" style="margin-top:18px">
+    ${heading('timeline','Execution log',html`<code>${view.run_id}</code>`)}
+    ${view.events.map(e=>html`<article class="rule">
+      <div class="spread"><h3>${nice(e.stage)}</h3><time>${e.at} · +${num(e.elapsed_ms)} ms</time></div>
+      <p>${e.detail}</p>${cites(e.evidence_ids)}</article>`)}
+  </section>`
+}
 function safety(){
-  const lines=[['Access',nice(r.safety.mode)],['Remediation',nice(r.safety.remediation)],['Human approval',r.safety.human_approval_required?'Required':'Unknown'],['Execution',mode()],['Recording',hidden?'Reverified from saved evidence':u.simulation_source||'Saved investigation'],['Counterfactual replay',u.replay_enabled?'Enabled':'Disabled']]
+  const lines=[['Access',nice(r.safety.mode)],['Remediation',nice(r.safety.remediation)],['Human approval',r.safety.human_approval_required?'Required':'Unknown'],['Execution',mode()],['Recording',hidden?'Reverified from saved evidence':u.simulation_source||u.data_origin||'Saved investigation'],['Counterfactual replay',u.replay_enabled?'Enabled':'Disabled']]
   const usage=[['Evidence reads',u.tool_calls+(u.tool_budget?' / '+u.tool_budget:'')],['Alert reads',u.signal_reads??0],
     ['Provider attempts',u.provider_attempts+(u.request_budget?' / '+u.request_budget:'')],['Scripted calls',u.simulated_calls??0],['Accepted choices',u.accepted_choices],
     ['Fallback',u.fallback?'Used':'None'],['Requested model',u.requested_model||'None'],['Tokens',u.total_tokens??'Unknown'],['Duration',u.duration_ms==null?'Not measured':num(u.duration_ms)+' ms'],
@@ -783,7 +793,7 @@ function safety(){
   return html`<div class="columns">
     <section class="panel">${heading('read','Investigation safeguards')}<div class="pad"><dl>${lines.map(a=>pair(...a))}</dl><p class="callout">Only allowlisted sources are read. This dashboard cannot execute a repair. Playback and evidence checks use local data and send no requests.</p></div></section>
     <section class="panel">${heading('pulse','Recorded usage')}<div class="pad"><dl>${usage.map(a=>pair(...a))}</dl>${(u.calls||[]).map((c,i)=>html`<div class="rule">Call ${i+1} · ${nice(c.status)} · ${c.returned_model||'No model reported'}</div>`)}</div></section>
-  </div>`
+  </div>${eventHistory()}`
 }
 
 const modal=$('modal')
@@ -942,7 +952,7 @@ document.addEventListener('click',event=>{
   const b=event.target.closest('button')
   if(!b||b.disabled)return
   if(b.dataset.key)inspect(b.dataset.key)
-  else handlers[b.dataset.act](b.dataset.value)
+  else if(b.dataset.act)handlers[b.dataset.act](b.dataset.value)
 })
 document.addEventListener('input',event=>{if(event.target.id==='search')filterRecords()})
 document.addEventListener('change',event=>{

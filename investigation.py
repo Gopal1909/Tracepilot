@@ -133,7 +133,7 @@ def observations(alert, data):
 
 
 def investigate(read: ReadSource, planner=None, *, alert_source: AlertSource | None=None,
-                replay_enabled=True, tool_budget=5, record=False):
+                replay_enabled=True, tool_budget=5, record=False, on_event=None):
     """For local reports only, retain the normalized reads separately from claim citations."""
     if type(tool_budget) is not int or not 3 <= tool_budget <= len(TOOLS):
         raise ValueError("Tool budget must be 3 to 5")
@@ -142,6 +142,12 @@ def investigate(read: ReadSource, planner=None, *, alert_source: AlertSource | N
     if policy.calls or policy.decisions:
         raise ValueError("Use a fresh planner for each alert")
     alert=clean_alert(alert_source() if alert_source else read("alert"))
+
+    def emit(stage, detail, **fields):
+        if on_event is not None:
+            on_event(stage, detail, **fields)
+
+    emit("alert", f"{alert['target']} · reported lag {alert['observed']} min")
     data={}
     used=set()
     actions=[]
@@ -159,8 +165,11 @@ def investigate(read: ReadSource, planner=None, *, alert_source: AlertSource | N
         data[name]=rows
         actions.append(dict(tool=name,purpose=PURPOSE[name],
              result=("Unavailable" if unavailable else f"{len(rows)} records at or before the alert")+f" ({by})"))
+        emit("dependencies" if name == "lineage" else "read",
+             f"{name} · {actions[-1]['result']}", source=name, reads=len(actions))
     collect("metrics")
     report,exp=verify(alert,data,replay_enabled=replay_enabled)
+    emit("signal", report["finding"]["statement"], verdict=report["verdict"])
     if report["verdict"]=="false_alarm":
         collect("lineage")
         collect("runs")
@@ -181,14 +190,29 @@ def investigate(read: ReadSource, planner=None, *, alert_source: AlertSource | N
             else:
                 default=remaining[0]
             tool,by=policy.choose(features,remaining,default)
-            collect(tool,by)
             decision = policy.decisions[-1]
+            revision = decision["revision"]
+            leading = revision["current"]
+            if revision["previous"]:
+                leading = f"{revision['previous']} → {leading} ({revision['change']})"
+            emit("revision" if revision["previous"] else "hypotheses",
+                 f"{leading} · {decision['reason']}", source=tool, selection=by,
+                 ranking=[h["hypothesis_id"] for h in decision["hypotheses"]])
+            collect(tool,by)
             after = observations(alert, data)
             decision["observation"] = dict(source=tool, result=actions[-1]["result"],
                 signals={k: after[k] for k in ("failed_runs", "refusals", "partial_loss",
                     "input_without_output", "filter_changed", "distribution_changed",
                     "contracts_updates", "changes_updates") if k in after})
+    for episode in report["episodes"]:
+        if episode.get("replay"):
+            replay = episode["replay"]
+            (before, rule_only), (input_only, after_count) = replay["matrix"]
+            emit("replay", f"{episode['component']} · {before} → {after_count} rows observed. "
+                 f"Changing only the filter gives {rule_only}, only the input gives {input_only}.",
+                 evidence_ids=replay["evidence_ids"])
     publish(report, data, policy.decisions)
+    emit("verification", f"{report['verdict']} · {report['diagnosis']['kind']}")
     if policy.decisions:
         policy.decisions[-1]["verified_causes"] = report["diagnosis"]["causes"]
     report["actions"]=actions
@@ -210,4 +234,8 @@ def investigate(read: ReadSource, planner=None, *, alert_source: AlertSource | N
     bundle = dict(report=report,experiment=exp,withdrawals=withdrawals,usage=totals)
     if record:
         bundle["observations"] = data
+    causes = " + ".join(report["diagnosis"]["causes"])
+    detail = f"{report['verdict']} · {causes or report['diagnosis']['kind']}"
+    emit("diagnosis", detail.replace("_", " "),
+         execution=totals["execution"], reads=len(actions), provider_attempts=totals["provider_attempts"])
     return bundle

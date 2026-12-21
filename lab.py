@@ -17,6 +17,7 @@ import sqlite3
 import time
 
 CASES = ("silent", "drift", "schema", "throttle", "monitor", "missing", "denied", "joint", "retry")
+VARIANTS = (*CASES, "changing")
 SOURCES = ("lineage", "metrics", "runs", "contracts", "changes")
 TICK_SECONDS = 5
 
@@ -40,11 +41,12 @@ def row(t, component, **details):
 
 
 class Lab:
-    def __init__(self, case, end=None, seed=None):
-        if case not in CASES + ("blind",):
+    def __init__(self, case, end=None, seed=None, *, vary=False):
+        choices = VARIANTS if vary else CASES
+        if case not in choices + ("blind",):
             raise ValueError("Unknown simulation")
         rng = random.Random(seed)
-        self.case = rng.choice(CASES) if case == "blind" else case
+        self.case = rng.choice(choices) if case == "blind" else case
         # Missing telemetry deliberately obscures two distinct possible faults.
         self.fault = rng.choice(("schema", "throttle")) if self.case == "missing" else self.case
         self.end = end or datetime.now(timezone.utc).replace(second=0, microsecond=0)
@@ -57,10 +59,44 @@ class Lab:
         self.history = []
         self.initial_codes = ("IN", "SG")
         self.new_codes = ("IND", "SGP")
+        self.mix = (85, 35)
+        self.denial = 403
+        self.restore = -8
+        if vary:
+            self.mix = (rng.randint(30, 180), rng.randint(10, 110))
+            self.denial = rng.choice((401, 403))
+            self.restore = rng.randint(-12, -3)
+            self.initial_codes, self.new_codes = rng.choice([
+                (("IN","SG"), ("IND","SGP")), (("MY","AU"), ("MYS","AUS")),
+                (("US","CA"), ("USA","CAN"))])
+            if end is None:
+                self.end -= timedelta(minutes=rng.randrange(1440))
         self.pending_retry = None
         while self.step < 0:
             self.advance()
         self.snapshot = self.freeze()
+        if vary:
+            # Vary identifiers only at the simulator boundary, including retry links.
+            suffix = f"_{rng.randrange(65536):04x}"
+            names = {
+                "scan_api": rng.choice(("scan_api", "hub_api", "track_api")) + suffix,
+                "normalize": rng.choice(("normalize", "transform", "sort")) + suffix,
+                "shipment_view": rng.choice(("parcels", "shipments", "cargo", "freight")) + suffix,
+                "freshness_monitor": "watch" + suffix,
+                "invoice_export": "billing" + suffix,
+            }
+            self.snapshot["alert"]["target"] = names["shipment_view"]
+            ids = {}
+            for source in SOURCES:
+                for record in self.snapshot[source]["records"]:
+                    for k in ("component", "downstream"):
+                        if k in record:
+                            record[k] = names[record[k]]
+                    if "retry_of" in record:
+                        record["retry_of"] = ids[record["retry_of"]]
+                    old = record.pop("id")
+                    ids[old] = record["id"] = "E-" + hashlib.sha256(
+                        json.dumps(record, sort_keys=True).encode()).hexdigest()[:12]
 
     def when(self, n):
         return self.end + timedelta(minutes=n)
@@ -71,7 +107,7 @@ class Lab:
         if changed and self.fault == "throttle":
             return 429, {}
         if changed and self.fault == "denied":
-            return 403, {}
+            return self.denial, {}
         key = "tracking_id" if changed and self.fault == "schema" else "shipment_id"
         return 200, {key: "S" + str(1000 + self.step)}
 
@@ -93,9 +129,13 @@ class Lab:
         values = self.new_codes if self.fault == "drift" and self.step > -15 else self.initial_codes
         if self.fault == "joint" and self.step > -15:
             values = (self.initial_codes[0], self.new_codes[1])
-        batch = [dict(payload, region=code) for code in ([values[0]] * 85 + [values[1]] * 35)] if payload else []
+        if self.fault == "changing" and self.step >= self.restore:
+            values = self.new_codes
+        codes = [values[0]] * self.mix[0] + [values[1]] * self.mix[1]
+        batch = [dict(payload, region=code) for code in codes] if payload else []
         accepted = list(self.initial_codes)
-        if self.fault == "silent" and self.step > -15:
+        if (self.fault == "silent" and self.step > -15 or
+                self.fault == "changing" and -15 < self.step < self.restore):
             accepted = list(self.new_codes)
         if self.fault == "joint" and self.step > -15:
             accepted = [self.initial_codes[1], self.new_codes[0]]
@@ -158,13 +198,16 @@ class Lab:
         if self.fault == "drift":
             changes.append(row(old - timedelta(minutes=3), "normalize", field="region",
                                allowed=list(self.initial_codes)))
-        if self.fault in ("silent", "joint"):
+        if self.fault in ("silent", "joint", "changing"):
             changes.extend([
                 row(old - timedelta(minutes=3), "normalize", field="region", allowed=list(self.initial_codes)),
                 row(first - timedelta(seconds=15), "normalize", field="region",
-                    allowed=list(self.new_codes) if self.fault == "silent" else
+                    allowed=list(self.new_codes) if self.fault != "joint" else
                     [self.initial_codes[1], self.new_codes[0]]),
             ])
+        if self.fault == "changing":
+            changes.append(row(self.when(self.restore) - timedelta(seconds=15), "normalize",
+                               field="region", allowed=list(self.initial_codes)))
         if self.fault == "schema":
             changes.append(row(first - timedelta(seconds=15), "scan_api",
                                change="Producer contract published", revision=2))
@@ -226,12 +269,15 @@ class Telemetry(BaseHTTPRequestHandler):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--case", choices=(*CASES, "blind"), default="silent")
+    p.add_argument("--case", choices=(*VARIANTS, "blind"), default="silent")
     p.add_argument("--seed", type=int, help="Random selection only. Use --at to fix timestamps.")
     p.add_argument("--at", type=parse_time, help="Alert time, e.g. 2026-12-17T12:00:00Z")
     p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--vary", action="store_true", help="Vary synthetic names, times, batches and fault settings")
     args = p.parse_args()
-    lab = Lab(args.case, args.at, args.seed)
+    if args.case == "changing" and not args.vary:
+        p.error("changing requires --vary")
+    lab = Lab(args.case, args.at, args.seed, vary=args.vary)
     try:
         with HTTPServer(("127.0.0.1", args.port), Telemetry) as server:
             server.lab = lab

@@ -1,4 +1,31 @@
-# TracePilot | Level 1 · Phase 3A dashboard
+# TracePilot | Level 1 · Phase 3B local investigations
+
+Baseline `team-progress` at `43d9913`. Continue on this branch following [AGENTS.md](AGENTS.md). The Phase 2B checkpoint remains on `phase-2b`.
+
+## Run and review
+
+Start with `python -B service.py` and open [the local console](http://127.0.0.1:8766/) on the same computer. See the [walkthrough and snapshot rules](README.md#run-a-fresh-investigation). The original `python -B dashboard.py` still builds the portable 11-case gallery. No runtime packages, credentials or external AI calls are required.
+
+- The service launches a separate randomized lab process or accepts one strictly normalized public JSON snapshot. No category, evaluation answer or case ID is passed to the investigator. The read-only connector, verifier, attribution and confidence algorithms are unchanged.
+- The investigator's optional event callback exposes completed reads, verification, decisions, revisions, supported replays and final results. The console streams timestamped events and retains them in the original report. Withdrawal uses the verifier's separate result and hides original-only exports and execution events until restoration.
+- Each run has its own planner, source, ID, event list and report. Exports are self-contained HTML and JSON bundles with sanitized observations. The server has no saved run history. Downloading a report retains the full original evidence, even when using withdrawal later.
+- Gemini is opt-in on server startup and per synthetic run. The session cap is one or two attempts. Uploaded snapshots are always offline. See [Gemini console setup](README.md#optional-gemini-console).
+
+## Verification
+
+A clean export of the staged files with no output directory passed all 186 tests on Python 3.12 using `python -B -S -m unittest -v`. All 171 previous tests remain. The 15 new tests cover source variation, observer equivalence, malformed data, budgets, early streaming before metrics return, concurrent run refusal, missing evidence, retries after service failure, isolation including reused record IDs and mocked Gemini success, timeout, cap and credential boundaries.
+
+The default startup command served the loopback page and completed a randomized investigation. `python -B check_service.py` exercised Chromium at 320, 390, 820 and 1380 CSS pixels. It checked the live stream, graph citation, replay, withdrawal, restoration, recorded cases, malformed and valid uploads, changing causes and offline reopening of an HTML export matching its JSON. `check_reports.py` with schema and browser checks validated the gallery and a fresh export across 63 views with 3,645 citation clicks. Screenshots, downloads and logs stay outside Git.
+
+In one fresh four-read joint run, output went from 62 to zero. The previous input under the new filter yielded 11, and the new input under the old filter yielded 51. Hiding changes removed replay. The unknown-fault sample confirmed a delay and withheld the cause. These are development examples. Rerunning the randomized lab changes the observations.
+
+## Boundaries
+
+Local, single-investigation use on a trusted machine only. Loopback checks do not authenticate other local users. The lab varies known synthetic mechanisms. Imported snapshots use a small normalized schema. Real telemetry, independent evaluation, physical mobile devices and authenticated Gemini remain unverified. Browser tests used local Chromium. No external AI requests, billing changes or remediation were performed.
+
+---
+
+# Historical record | Phase 3A dashboard
 
 The starting point was the GitHub `team-progress` branch at `c7c586f`, also preserved on `phase-2b`. The earlier local commit `4aa8371` has the same file tree. Use `team-progress` for continuing development. [AGENTS.md](AGENTS.md) records the verified publication workflow, no-reply metadata, exclusions and branch protections.
 

@@ -23,6 +23,8 @@ def source(args):
     # The experiment selector stays in this operator process. The engine's only
     # connector is an allowlisted HTTP reader. Do not pass credentials to the lab.
     cmd=[sys.executable,"-B",str(HERE/"lab.py"),"--port","0","--case",args.case,"--seed",str(args.seed)]
+    if getattr(args, "vary", False):
+        cmd.append("--vary")
     if args.at:
         cmd+=["--at",args.at]
     env={k:os.environ[k] for k in
