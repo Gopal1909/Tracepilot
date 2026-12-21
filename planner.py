@@ -1,7 +1,7 @@
 """Bounded, closed-vocabulary proposals. All conclusions remain subject to verification."""
 from providers import invoke, manifest, request, settings
 
-REVISION = "compose-3"
+REVISION = "compose-4"
 SYSTEM = """Investigate confirmed lag. Return only JSON of the form
 {"hypotheses":[{"factors":["..."],"expected_observation":"...","next_tool":"...",
 "cited_ids":["..."],"counterevidence":[]}, ...]}.
@@ -12,7 +12,8 @@ predictions. Use the first tool to advance the investigation. cited_ids must equ
 observation context IDs, which establish the symptom, not proof. Counterevidence must
 equal the union of against IDs for the chosen factors. Place contradicted proposals
 last and never lead with one. Revise the previous ranking using new observations.
-Do not include any prose or other fields."""
+Use unclassified to seek missing observations outside the current mechanisms.
+It cannot establish a new cause. Do not include any prose or other fields."""
 
 PREDICTIONS = {
     "configuration": {"runs": "changed_filter_empty", "changes": "revised_allowlist"},
@@ -20,6 +21,10 @@ PREDICTIONS = {
     "contract": {"runs": "failed_update", "contracts": "required_field_removed"},
     "refusal": {"runs": "refused_request"},
     "configuration+input_shift": {"runs": "both_changed_empty", "changes": "revised_allowlist"},
+    # Exploration only. Extending this table does not grant verification authority.
+    "throughput": {"runs": "unexpected_yield", "changes": "test_eligibility"},
+    "unclassified": {"runs": "unexplained_transition", "contracts": "check_compatibility",
+                     "changes": "check_rule_history"},
 }
 
 
@@ -100,7 +105,17 @@ class Planner:
                         by+=" source only"
                 else:
                     by="fallback"
-        self.decisions.append(dict(by=by,tool=tool,hypotheses=ranked))
+        previous = self.decisions[-1]["hypotheses"][0]["hypothesis_id"] if self.decisions else None
+        leader = ranked[0]["hypothesis_id"]
+        counter = list(dict.fromkeys(i for f in (previous or "").split("+")
+                                     for i in facts["against"].get(f, [])))
+        reason = {"runs": "Distinguish failure, blocking and reduced output on the path.",
+                  "changes": "Check the applicable rule against observed inputs and counts.",
+                  "contracts": "Test for a required field missing at the failure time."}[tool]
+        revision = dict(previous=previous, current=leader, counterevidence=counter,
+                        change=("initial" if not previous else "retained" if previous == leader
+                                else "contradicted" if counter else "reordered"))
+        self.decisions.append(dict(by=by, tool=tool, hypotheses=ranked, reason=reason, revision=revision))
         return tool,by
 
     def ask(self,facts,remaining):

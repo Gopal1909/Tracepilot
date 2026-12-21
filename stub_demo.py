@@ -5,7 +5,6 @@ from demo import render
 from investigation import investigate
 from lab import Lab, parse_time
 from planner import Planner
-from test_revision import envelope, stub_response
 
 
 def scripted(body):
@@ -13,10 +12,14 @@ def scripted(body):
     order = ["configuration", "input_shift"]
     if context["observations"].get("filter_changed") is False:
         order.reverse()
-    plan = stub_response(context, order, "changes" if context["previous"] else "runs")
-    response = envelope(plan)
-    response.pop("usage")  # A script consumes no provider tokens.
-    return response
+    source = "changes" if context["previous"] else "runs"
+    facts = context["observations"]
+    hypotheses = [dict(factors=[name], next_tool=source,
+                       expected_observation=context["predictions"][name][source],
+                       cited_ids=facts["cited_ids"], counterevidence=facts["against"].get(name, []))
+                  for name in order]
+    return dict(model="scripted", choices=[dict(message=dict(content=json.dumps(
+        {"hypotheses": hypotheses})))])
 
 
 if __name__ == "__main__":
@@ -27,7 +30,7 @@ if __name__ == "__main__":
         lab.close()
     bundle["usage"].update(simulation_seed=17, simulation_source="development snapshot")
     out = Path(__file__).resolve().parent / "output" / "scripted"
-    out.mkdir(exist_ok=True)
+    out.mkdir(parents=True, exist_ok=True)
     for d in bundle["usage"]["decisions"]:
         print("Scripted stub", d["hypotheses"][0]["hypothesis_id"], d["tool"])
     (out/"index.html").write_text(render(bundle), encoding="utf8")

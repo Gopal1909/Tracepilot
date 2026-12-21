@@ -1,9 +1,10 @@
 """Read-only checks for a normalized freshness alert. No simulator dependency."""
 from __future__ import annotations
 
-from collections import deque
+from temporal import Lineage, paths, utc, throughput, publications
 from attribution import decompose
-from datetime import datetime
+from collections import Counter, defaultdict
+from itertools import groupby
 import re
 import hashlib
 import json
@@ -19,19 +20,10 @@ PURPOSE = {
 }
 
 
-def utc(s):
-    if not isinstance(s,str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:[.]\d{1,6})?(?:Z|[+]00:00)",s):
-        raise ValueError("Expected a normalized UTC timestamp")
-    dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
-    if dt.tzinfo is None:
-        raise ValueError("Expected a UTC offset")
-    return dt.timestamp()
-
-
 def identifier(s):
     # The synthetic connector only accepts short structural identifiers.
     if (not isinstance(s, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]{0,47}", s)
-        or re.search(r"(?i)(secret|password|private_key|sk-|token|AIza|bearer|\d{7})", s)):
+        or re.search(r"(?i)(secret|password|private_key|sk-|token|AIza|bearer|ghp_|github_pat_|AKIA|api_key|\d{7})", s)):
         raise ValueError("Unsupported identifier in telemetry. Redact at the connector.")
     return s
 
@@ -55,12 +47,16 @@ def clean_record(r):
     for k in ("downstream","field"):
         if k in r:
             out[k]=identifier(r[k])
-    for k in ("rows_in","rows_out","http_status","current_minutes","previous_minutes"):
+    for k in ("rows_in","rows_out","expected_rows_out","http_status","current_minutes","previous_minutes"):
         if k in r and type(r[k]) is int and 0<=r[k]<10**9:
             out[k]=r[k]
+    if "valid_until" in r:
+        if "downstream" not in out or utc(r["valid_until"]) <= utc(r["at"]):
+            raise ValueError("Invalid dependency interval")
+        out["valid_until"] = r["valid_until"]
     if "http_status" in r and not 100 <= out.get("http_status",0) <= 599:
         raise ValueError("Invalid status")
-    for k in ("rows_in","rows_out"):
+    for k in ("rows_in","rows_out","expected_rows_out"):
         if k in r and k not in out:
             raise ValueError("Invalid count")
     if "outcome" in r and r["outcome"] not in ("success","blocked","failed"):
@@ -121,23 +117,6 @@ def retrieve(read, source, alert, seen):
     return sorted(rows,key=lambda r:(utc(r["at"]),r["id"]))
 
 
-def paths(edges,target):
-    """Return one shortest upstream path per component, even in cyclic graphs."""
-    found={target:[]}
-    incoming={}
-    for e in edges:
-        incoming.setdefault(e.get("downstream"),[]).append(e)
-    queue=deque([target])
-    while queue:
-        curr=queue.popleft()
-        for edge in incoming.get(curr,()):
-            node=edge["component"]
-            if edge.get("downstream")==curr and node not in found:
-                found[node]=[edge]+found[curr]
-                queue.append(node)
-    return found
-
-
 def ids(*recs):
     return list(dict.fromkeys(r["id"] for r in recs))
 
@@ -152,12 +131,12 @@ def alt(hypothesis,assessment,*recs):
 
 def is_bad(row):
     return (row.get("outcome") in {"blocked","failed"} or row.get("http_status",0)>=400
-            or (row.get("rows_in",0)>0 and row.get("rows_out")==0))
+            or (row.get("rows_in",0)>0 and row.get("rows_out")==0 and row.get("expected_rows_out") != 0))
 
 
 def replay(run,good,versions):
     """Count matching rows under two observed allowlists. Never execute SQL or log text."""
-    if not good or run.get("outcome")!="success" or run.get("rows_out")!=0:
+    if not good or run.get("outcome")!="success" or not 0 <= run.get("rows_out", -1) < good["rows_out"]:
         return []
     answers = []
     for field, hist in run.get("dimensions", {}).items():
@@ -200,6 +179,7 @@ def replay(run,good,versions):
 
 
 def retry_chain(data, target, last):
+    graph = Lineage(data.get("lineage", []), target)
     runs = data.get("runs", [])
     failed = {r["id"]: r for r in runs if r.get("outcome") == "failed"}
     for row in runs:
@@ -208,12 +188,14 @@ def retry_chain(data, target, last):
             continue
         if not utc(prior["at"]) < utc(row["at"]) <= last:
             continue
-        path = paths([e for e in data.get("lineage", []) if utc(e["at"]) <= utc(prior["at"])],
-                     target).get(row["component"])
-        if path is not None and row.get("outcome") == "success" and row.get("rows_out", 0) > 0:
+        path = graph.at(utc(prior["at"]))[1].get(row["component"])
+        retry_path = graph.at(utc(row["at"]))[1].get(row["component"])
+        if path is None or retry_path is None:
+            continue
+        if row.get("outcome") == "success" and row.get("rows_out", 0) > 0:
             return [claim(f"Update failed at {prior['at'][11:19]} UTC.", prior, *path),
                     claim(f"Linked retry produced {row['rows_out']} rows at {row['at'][11:19]} UTC.",
-                          prior, row, *path)]
+                          prior, row, *path, *retry_path)]
     return []
 
 
@@ -233,15 +215,11 @@ def changes_for(contracts,edges,run,runs):
                 "fields" in c and utc(c["at"])<=when]
         sent=[r for r in runs if r["component"]==upstream and utc(r["at"])==when and
               200<=r.get("http_status",0)<300 and "received_fields" in r]
+        fields = publications(fields, "fields")
+        required = publications(required, "required")
         if len(fields)<2 or len(sent)!=1 or not required or utc(required[-1]["at"])>utc(fields[-1]["at"]):
             continue
         before,after=fields[-2:]
-        if any(utc(c["at"])==utc(before["at"]) and set(c["fields"])!=set(before["fields"])
-               for c in fields):
-            continue
-        if any(utc(c["at"])==utc(required[-1]["at"]) and c["required"]!=required[-1]["required"]
-               for c in required):
-            continue
         if set(sent[0]["received_fields"]) != set(after["fields"]):
             continue
         removed=(set(required[-1]["required"]) & set(before["fields"])) - set(after["fields"]) - set(sent[-1]["received_fields"])
@@ -250,108 +228,29 @@ def changes_for(contracts,edges,run,runs):
     return answers
 
 
-def verify(alert,data, *, replay_enabled=True):
-    """Recompute a diagnosis using only the supplied evidence. Also used for withdrawals."""
-    target=alert["target"]
-    end=utc(alert["at"])
-    alarm=dict(alert,component=target,id="alert")
-    recs={"alert":[alarm], **data}
-    observation=claim(f"The monitor reported a {alert['observed']:g}-minute lag.",alarm)
-    report=dict(alert=alert,verdict="undetermined",domain="Freshness",severity="unknown",
-                finding=observation,root_cause=None,confidence="unresolved",chain=[],
-                alternatives=[],missing=[],actions=[],evidence=[])
-    experiment=None
+def explain_event(run, good, graph, failing, runs, data, replay_enabled):
+    """Test one observed transition. No single event can explain a later event by fiat."""
     diagnosis = dict(kind="insufficient", causes=[], evidence_ids=[])
-    report["diagnosis"] = diagnosis
-
-    def finish():
-        relevant={i for step in [report["finding"],report["root_cause"],*report["chain"],
-                                *report["alternatives"]] if step for i in step["evidence_ids"]}
-        relevant.update(diagnosis["evidence_ids"])
-        report["evidence"]=[{"source":src,"record":r} for src,rr in recs.items()
-                            for r in rr if r["id"] in relevant]
-        if relevant!={x["record"]["id"] for x in report["evidence"]}:
-            raise ValueError("A claim lacks retrieved evidence")
-        return report,experiment
-
-    direct=[r for r in data.get("metrics",[]) if r["component"]==target and
-            utc(r["at"])==end and "last_write_utc" in r]
-    if len({utc(r["last_write_utc"]) for r in direct})!=1 or utc(direct[0]["last_write_utc"])>end:
-        report["missing"]=["Get a consistent direct watermark for the target at alert time."]
-        return finish()
-    measured=direct[0]
-    last=utc(measured["last_write_utc"])
-    lag=(end-last)/60
-    if lag<alert["threshold"]:
-        if alert["observed"]>=alert["threshold"]:
-            diagnosis["kind"]="false_alarm"
-            report.update(chain=retry_chain(data,target,last),verdict="false_alarm",confidence="high",domain="Monitoring",severity="none",
-                          finding=claim(f"Direct lag is {lag:g} min, below the {alert['threshold']:g}-minute threshold. The reported lag overstates the delay.",measured,alarm))
+    report = dict(chain=[], alternatives=[], missing=[], diagnosis=diagnosis,
+                  domain="Pipeline", root_cause=None)
+    experiment = None
+    node = run["component"]
+    edges, upstream = graph.at(utc(run["at"]))
+    path = upstream[node]
+    if good and run.get("http_status", 0) < 400:
+        common = graph.baseline_path(good, run)
+        if common is None:
+            good = None
+            report["missing"].append("Establish a continuous dependency path between the productive and affected batches.")
         else:
-            report["missing"]=["Verify why a below-threshold signal triggered an alert."]
-        return finish()
-    report.update(verdict="incident",severity="medium" if lag<2*alert["threshold"] else "high",
-                  finding=claim(f"Direct lag is {lag:g} min. The last write was at {measured['last_write_utc'][11:16]} UTC.",measured,alarm))
-    report["alternatives"].append(alt("A stale monitor alone", "weakened", measured))
-    edges=data.get("lineage",[])
-    upstream=paths(edges,target)
-    runs=[r for r in data.get("runs",[]) if r["component"] in upstream]
-    bad=[r for r in runs if last<utc(r["at"])<=end and is_bad(r)]
-    if not edges:
-        report["missing"].append("Retrieve dependency links for the affected target.")
-        return finish()
-    if not bad:
-        report["missing"].append("Retrieve upstream job outcomes and row counts after the last good write.")
-        return finish()
-    first=min(utc(r["at"]) for r in bad)
-    edges=[e for e in edges if utc(e["at"])<=first]
-    upstream=paths(edges,target)
-    failing=[r for r in bad if utc(r["at"])==first and r["component"] in upstream]
-    if not failing:
-        report["missing"]=["Verify the dependency path at the time of failure."]
-        return finish()
-    # A path by itself does not prove propagation. Only collapse an observed
-    # refusal with a simultaneous, directly connected blocked consumer.
-    blocked = {e["downstream"] for e in edges if e.get("downstream") in upstream
-               and any(f["component"]==e["component"] and f.get("http_status",0)>=400
-                       for f in failing)}
-    roots=[r for r in failing if not (r["component"] in blocked and r.get("outcome")=="blocked")]
-    if len(roots)!=1:
-        diagnosis["kind"]="ambiguous"
-        report["missing"]=["Separate concurrent failures with per-request dependency traces."]
-        return finish()
-    run=roots[0]
-    node=run["component"]
-    path=upstream[node]
-    if any(r["component"] != node and not (r["component"] in blocked and
-           r.get("outcome")=="blocked" and run.get("http_status",0)>=400) for r in bad):
-        diagnosis["kind"]="ambiguous"
-        report["missing"]=["Separate failures on different components before assigning one cause."]
-        return finish()
-    # Do not let one early event explain a later, distinct failure on the same node.
-    def symptom(r):
-        return r.get("outcome"), r.get("http_status")
-    if any(r["component"]==node and symptom(r)!=symptom(run) for r in bad):
-        diagnosis["kind"]="ambiguous"
-        report["missing"]=["Separate distinct failure modes on the same component."]
-        return finish()
-    when=run["at"][11:16]
-    previous=[r for r in runs if r["component"]==node and utc(r["at"])<=last and
-              r.get("outcome")=="success" and r.get("rows_out",0)>0]
-    good=previous[-1] if previous else None
-    if good and any(p is not good and p["component"]==node and
-                    utc(good["at"]) <= utc(p["at"]) < first for p in runs):
-        good=None
-    if any(r["component"] in {node,*blocked} and utc(r["at"])>=first and
-           (r.get("rows_out",0)>0 or 200<=r.get("http_status",0)<300) and
-           not is_bad(r) for r in runs):
-        report["missing"]=["The component recovered. Trace the later successful batches to the target."]
-        return finish()
+            path = common
+    when = run["at"][11:19]
+    blocked = {e["downstream"] for e in edges if e["component"] == node and
+               e.get("downstream") in upstream}
     links=[node]+[p["downstream"] for p in path]
     chain=report["chain"]
     cause=None
     domain="Pipeline"
-    confidence="medium"
     mechanism=None
     if run.get("http_status",0)>=400:
         status=run["http_status"]
@@ -363,7 +262,7 @@ def verify(alert,data, *, replay_enabled=True):
             if any(e["downstream"]==node for e in path):
                 diagnosis["kind"]="ambiguous"
                 report["missing"]=["Resolve circular propagation with request traces."]
-                return finish()
+                return report, None
             links=[node]+[p["downstream"] for p in path]
         chain.append(claim(f"{node} returned HTTP {status} at {when} UTC.",run))
         if len(down)==1:
@@ -374,8 +273,8 @@ def verify(alert,data, *, replay_enabled=True):
             report["missing"].append("Check provider-side records to explain the refusal itself.")
         else:
             report["missing"].append("Confirm the effect of the HTTP failure on the downstream batch.")
-    elif run.get("outcome")=="success" and run.get("rows_in",0)>0 and run.get("rows_out")==0:
-        chain.append(claim(f"{node} reported success at {when} UTC, yet {run['rows_in']} input rows produced zero output.",run))
+    elif run.get("outcome")=="success" and run.get("rows_in",0)>0 and "rows_out" in run:
+        chain.append(claim(f"{node} reported success at {when} UTC, yet {run['rows_in']} input rows produced {run['rows_out']} output rows.",run))
         options=replay(run,good,data.get("changes",[])) if replay_enabled else []
         if len(options)==1:
             experiment,prior,now=options[0]
@@ -393,7 +292,7 @@ def verify(alert,data, *, replay_enabled=True):
                 else:
                     domain="Configuration"
                     mechanism="configuration"
-                    cause=claim(f"The {field} filter on {node} excluded every value in the first empty batch.",*refs,*path)
+                    cause=claim(f"The {field} filter on {node} reduced accepted rows from {experiment['before']} to {experiment['after']} on this batch.",*refs,*path)
                     chain.insert(0,claim(f"The allowed values changed at {now['at'][11:19]} UTC, after the last productive run.",prior,now,good))
                     chain.append(claim(f"On the same batch the old filter admits {experiment['before']} rows. The new filter admits {experiment['after']}.",prior,now,run))
             else:
@@ -414,13 +313,19 @@ def verify(alert,data, *, replay_enabled=True):
         elif not replay_enabled:
             report["missing"].append("Counterfactual replay disabled for comparison.")
         else:
-            report["missing"].append("Get consistent filter settings, a productive run and the first empty batch distribution.")
+            report["missing"].append("Get consistent filter settings, a productive run and the affected batch distribution.")
     elif run.get("outcome")=="failed":
-        chain.append(claim(f"{node} first failed at {when} UTC after the last write.",run))
+        chain.append(claim(f"{node} failed at {when} UTC after the last write.",run))
         options=changes_for(data.get("contracts",[]),edges,run,runs)
-        if (len(options)==1 and good and
-            utc(options[0][1][2]["at"])<=utc(good["at"])<utc(options[0][1][3]["at"]) and
-            utc(options[0][1][1]["at"])<=utc(good["at"])):
+        compatible = False
+        if len(options) == 1 and good:
+            edge, consumer, before, after, _ = options[0][1]
+            at = utc(good["at"])
+            compatible = (utc(edge["at"]) <= at and utc(consumer["at"]) <= at
+                          and utc(before["at"]) <= at < utc(after["at"]))
+            if utc(edge["at"]) > at:
+                report["missing"].append("Verify which producer supplied the last productive batch.")
+        if compatible:
             fields,support=options[0]
             mechanism="contract"
             domain="Data contract"
@@ -436,5 +341,262 @@ def verify(alert,data, *, replay_enabled=True):
     report["domain"]=domain
     if cause:
         diagnosis.update(kind="single",causes=[mechanism],evidence_ids=cause["evidence_ids"])
-        report.update(root_cause=cause,confidence=confidence)
+        report.update(root_cause=cause)
+    return report, experiment
+
+
+def verify(alert,data, *, replay_enabled=True):
+    """Recompute a diagnosis using only the supplied evidence. Also used for withdrawals."""
+    target=alert["target"]
+    end=utc(alert["at"])
+    alarm=dict(alert,component=target,id="alert")
+    recs={"alert":[alarm], **data}
+    observation=claim(f"The monitor reported a {alert['observed']:g}-minute lag.",alarm)
+    report=dict(alert=alert,verdict="undetermined",domain="Freshness",severity="unknown",
+                finding=observation,root_cause=None,confidence="unresolved",chain=[],
+                alternatives=[],missing=[],actions=[],evidence=[],episodes=[],throughput=[],
+                safety={"mode":"read_only", "remediation":"disabled", "human_approval_required":True})
+    experiment=None
+    diagnosis = dict(kind="insufficient", causes=[], evidence_ids=[])
+    report["diagnosis"] = diagnosis
+
+    def finish():
+        relevant={i for step in [report["finding"],report["root_cause"],*report["chain"],
+                                *report["alternatives"]] if step for i in step["evidence_ids"]}
+        report["confidence_detail"] = confidence_for(report)
+        for item in [diagnosis, *report["episodes"], *report["throughput"]]:
+            relevant.update(item["evidence_ids"])
+        report["evidence"]=[{"source":src,"record":r} for src,rr in recs.items()
+                            for r in rr if r["id"] in relevant]
+        if relevant!={x["record"]["id"] for x in report["evidence"]}:
+            raise ValueError("A claim lacks retrieved evidence")
+        return report,experiment
+
+    direct=[r for r in data.get("metrics",[]) if r["component"]==target and
+            utc(r["at"])==end and "last_write_utc" in r]
+    if len({utc(r["last_write_utc"]) for r in direct})!=1 or utc(direct[0]["last_write_utc"])>end:
+        if direct:
+            report["alternatives"].append(alt("Inconsistent direct freshness evidence", "open", *direct))
+        report["missing"]=["Get a consistent direct watermark for the target at alert time."]
+        return finish()
+    measured=direct[0]
+    last=utc(measured["last_write_utc"])
+    lag=(end-last)/60
+    if lag<alert["threshold"]:
+        if alert["observed"]>=alert["threshold"]:
+            diagnosis["kind"]="false_alarm"
+            report.update(chain=retry_chain(data,target,last),verdict="false_alarm",confidence="high",domain="Monitoring",severity="none",
+                          finding=claim(f"Direct lag is {lag:g} min, below the {alert['threshold']:g}-minute threshold. The reported lag overstates the delay.",measured,alarm))
+            # A fresh watermark rules out the lag signal only. Check the latest
+            # timestamp for a separately observed shortfall without blaming delay.
+            if data.get("lineage") and data.get("runs"):
+                graph = Lineage(data["lineage"], target)
+                current = [r for r in data["runs"] if utc(r["at"]) == last and graph.linked(r)]
+                history = [r for r in data["runs"] if utc(r["at"]) < last]
+                cutoff = max((utc(r["at"]) for r in history), default=-math.inf)
+                for flow in throughput(history + current, cutoff).values():
+                    if flow["kind"] == "partial_loss":
+                        report["throughput"].append(flow)
+                        report["alternatives"].append(alt("Fresh output with a separate yield shortfall",
+                            "supported", *(r for r in data["runs"] if r["id"] in flow["evidence_ids"]),
+                            *graph.at(last)[1][flow["component"]]))
+                        report["missing"].append("Investigate the output shortfall separately from the lag alarm.")
+            if report["chain"]:
+                step = report["chain"][-1]
+                retry = next(r for r in data["runs"] if r["id"] == step["evidence_ids"][1])
+                report["episodes"].append(dict(at=retry["at"], component=retry["component"],
+                    role="recovered", causes=[], **step))
+        else:
+            report["missing"]=["Verify why a below-threshold signal triggered an alert."]
+        return finish()
+    report.update(verdict="incident",severity="medium" if lag<2*alert["threshold"] else "high",
+                  finding=claim(f"Direct lag is {lag:g} min. The last write was at {measured['last_write_utc'][11:16]} UTC.",measured,alarm))
+    report["alternatives"].append(alt("A stale monitor alone", "weakened", measured))
+    if not data.get("lineage"):
+        report["missing"].append("Retrieve historical dependency links for the affected target.")
+        return finish()
+    experiment = investigate_window(report, data, last, replay_enabled)
     return finish()
+
+
+def confidence_for(report):
+    """Grades describe the evidence for each claim, never probabilities."""
+    def grade(level, reason, evidence_ids, needed):
+        return dict(level=level, reason=reason, evidence_ids=evidence_ids, needed=needed)
+
+    known = report["verdict"] != "undetermined"
+    root = report["root_cause"]
+    incident = grade("high" if known else "unresolved",
+                     "Direct target watermark compared with the alert threshold." if known
+                     else "The available readings cannot resolve this signal.",
+                     report["finding"]["evidence_ids"], [] if known else report["missing"])
+    if report["verdict"] == "false_alarm":
+        unique = grade("not_applicable", "No current delay requires a cause.", [], [])
+    elif root:
+        unique = grade("medium", "One mechanism fits the observed transition on a time-valid path.",
+                       root["evidence_ids"], ["Confirm end-to-end delivery with linked batch traces."])
+    else:
+        unique = grade("unresolved", "A unique cause has not been established.",
+                       report["diagnosis"]["evidence_ids"], report["missing"])
+    factors = []
+    for event in report["episodes"]:
+        for factor in event["causes"]:
+            reason = ("Both observed counts match the versioned filter replay."
+                      if "replay" in event else "A matching run and dependency observation support this mechanism.")
+            factors.append(dict(factor=factor, at=event["at"], role=event["role"],
+                                **grade("medium", reason, event["evidence_ids"],
+                                        ["Verify propagation and exclude other changes for this batch."])))
+    return dict(incident=incident, root_cause=unique, factors=factors)
+
+
+def baseline(rows, graph, last):
+    """Require an unambiguous productive run and historical linkage at the baseline."""
+    previous = [r for r in rows if utc(r["at"]) <= last]
+    if not previous:
+        return None
+    good = previous[-1]
+    if (good.get("outcome") != "success" or not good.get("rows_out") or
+            len(previous) > 1 and utc(previous[-2]["at"]) == utc(good["at"]) or
+            not graph.linked(good)):
+        return None
+    return good
+
+
+def flow_claim(flow, path):
+    if flow["kind"] == "partial_loss":
+        statement = (f"Partial output loss on {flow['component']}. Observed {flow['rows_out']} "
+                     f"against {flow['expected']:g} expected for {flow['rows_in']} inputs.")
+    elif flow["kind"] == "lower_input":
+        statement = "Lower input volume accounts for the reduced output at the observed yield."
+    else:
+        statement = "Output is below a possible reference, but the expected yield is unknown."
+    return dict(statement=statement, evidence_ids=flow["evidence_ids"] + ids(*path))
+
+
+def investigate_window(report, data, last, replay_enabled):
+    """Follow evidence by event time. Repeated observations of one state form one episode."""
+    graph = Lineage(data["lineage"], report["alert"]["target"])
+    runs = data.get("runs", [])
+    history = defaultdict(list)
+    for r in runs:
+        history[r["component"]].append(r)
+    prior = {k: baseline(rows, graph, last) for k, rows in history.items()}
+    flows = throughput(runs, last)
+    events = [r for r in runs if utc(r["at"]) > last and graph.linked(r)]
+    episodes = report["episodes"]
+    observed_flows = set()
+    last_state = {}
+    active = {}
+    explanations = []
+    experiments = []
+    conflict = False
+    for when, group in groupby(events, key=lambda r: utc(r["at"])):
+        rows = list(group)
+        edges, upstream = graph.at(when)
+        failures = []
+        counts = Counter(r["component"] for r in rows)
+        for row in rows:
+            node = row["component"]
+            flow = flows.get(row["id"])
+            if flow:
+                key = (node, flow["kind"], flow["basis"], flow["rows_in"], flow["rows_out"], flow["expected"])
+                if key not in observed_flows:
+                    observed_flows.add(key)
+                    report["throughput"].append(flow)
+                    report["chain"].append(flow_claim(flow, upstream[node]))
+            if is_bad(row) or flow and flow["kind"] == "partial_loss":
+                failures.append(row)
+            elif node in active and counts[node] == 1 and (
+                    row.get("outcome") == "success" and row.get("rows_out") or
+                    "outcome" not in row and 200 <= row.get("http_status", 0) < 300):
+                previous = active.pop(node)
+                last_state.pop(node, None)
+                step = claim(f"{node} returned a successful result at {row['at'][11:19]} UTC. "
+                             "Delivery to the target is unconfirmed.", previous, row, *upstream[node])
+                episodes.append(dict(at=row["at"], component=node, role="recovered", causes=[], **step))
+                report["chain"].append(step)
+                report["missing"].append("Trace the later successful batches to the target.")
+        refused = {r["component"] for r in failures if r.get("http_status", 0) >= 400}
+        parents = defaultdict(set)
+        for edge in edges:
+            if edge["component"] in refused:
+                parents[edge.get("downstream")].add(edge["component"])
+        blocked = [r for r in failures if r.get("outcome") == "blocked" and parents[r["component"]]]
+        ambiguous = set()
+        for child in blocked:
+            node = child["component"]
+            if len(parents[node]) != 1 or counts[node] != 1:
+                ambiguous.update(parents[node])
+                conflict = True
+                report["alternatives"].append(alt("Ambiguous refusal and blocked request", "open",
+                                                    child, *(r for r in rows if r["component"] in parents[node])))
+            else:
+                active[node] = child
+        roots = [r for r in failures if r not in blocked and r["component"] not in ambiguous]
+        for run in roots:
+            node = run["component"]
+            # One reading cannot disambiguate two unlinked requests on the same node.
+            if counts[node] != 1:
+                conflict = True
+                report["alternatives"].append(alt("Concurrent observations on one component", "open",
+                                                    *(r for r in rows if r["component"] == node)))
+                continue
+            detail, exp = explain_event(run, prior[node], graph, failures, rows, data, replay_enabled)
+            d = detail["diagnosis"]
+            support = d["evidence_ids"] or ids(run, *upstream[node])
+            if run["id"] in flows:
+                support = list(dict.fromkeys(support + flows[run["id"]]["evidence_ids"]))
+                d["evidence_ids"] = support
+                if detail["root_cause"]:
+                    detail["root_cause"]["evidence_ids"] = support
+            state = (run.get("outcome"), run.get("http_status"), run.get("applied_filter"),
+                     run.get("dimensions"), run.get("rows_in"), run.get("rows_out"), d["kind"],
+                     d["causes"], ids(*upstream[node]), exp and exp["matrix"])
+            if last_state.get(node) == state:
+                continue
+            last_state[node] = state
+            active[node] = run
+            role = ("contributing" if len(roots) > 1 or len(d["causes"]) > 1 else
+                    "sustaining" if explanations else "initiating")
+            cause = detail["root_cause"]
+            description = (cause["statement"] if cause else
+                           "Multiple factors account for the replayed loss." if d["causes"] else
+                           "The observation does not establish a unique mechanism.")
+            episode = dict(at=run["at"], component=node, role=role, causes=d["causes"],
+                           statement=description, evidence_ids=support)
+            if exp:
+                episode["replay"] = exp
+                experiments.append(exp)
+            episodes.append(episode)
+            explanations.append(detail)
+            for field in ("chain", "alternatives", "missing"):
+                report[field].extend(detail[field])
+
+    diagnosis = report["diagnosis"]
+    if conflict or any(e["role"] == "recovered" for e in episodes):
+        diagnosis["kind"] = "ambiguous"
+        report["missing"].append("Separate concurrent failures and recoveries with per-request traces.")
+    elif not explanations:
+        report["missing"].append(
+            "Check expected yield, historical links and batch delivery to the target." if runs else
+            "Retrieve upstream job outcomes and row counts after the last good write.")
+    elif len(explanations) == 1:
+        detail = explanations[0]
+        diagnosis.update(detail["diagnosis"])
+        report.update(domain=detail["domain"], root_cause=detail["root_cause"])
+        if any("valid_until" in e and e["id"] in diagnosis["evidence_ids"]
+               and utc(e["valid_until"]) <= utc(report["alert"]["at"]) for e in data["lineage"]):
+            report["missing"].append("The historical path expired. Verify delivery after the route change.")
+        if report["root_cause"]:
+            report["confidence"] = "medium"
+    else:
+        factors = list(dict.fromkeys(c for ep in episodes for c in ep["causes"]))
+        if len(factors) > 1 and all(ep["causes"] for ep in episodes):
+            diagnosis.update(kind="multiple", causes=factors,
+                             evidence_ids=list(dict.fromkeys(i for e in episodes for i in e["evidence_ids"])))
+        else:
+            diagnosis["kind"] = "ambiguous"
+        report["domain"] = "Pipeline"
+        report["missing"].append("Link each period or concurrent component to target delivery before assigning one cause.")
+    report["missing"] = list(dict.fromkeys(report["missing"]))
+    return experiments[0] if experiments else None

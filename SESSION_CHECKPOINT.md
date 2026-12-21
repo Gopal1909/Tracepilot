@@ -1,3 +1,89 @@
+# TracePilot | Phase 2B completion report
+
+The Cloud implementation builds on audited commit `590f105` on local branch `work`. No GitHub branch was pushed or merged. No live inference, billing change or external AI request was made. The work stays at Level 1.
+
+## Implementation and changed files
+
+| Area | Files | Result |
+| --- | --- | --- |
+| Verification | `engine.py`, `temporal.py` | Event-time paths, effective contract versions, observed throughput, ordered episodes, refusal pairing, recovery, explicit uncertainty and per-claim confidence |
+| Investigation | `investigation.py`, `planner.py` | Separate read and verification decisions, structured evidence updates, counterevidence, revised rankings, exploratory unfamiliar mechanisms and full evidence withdrawals |
+| Reports | `view.html`, `report.schema.json`, `check_reports.py` | v0.3 reports, complete view replacement, evidence checks, optional schema and offline Chromium tests |
+| Experiments | `benchmark.py`, `evaluate.py`, `scorecard.py`, `single_prompt.py`, `robustness.py` | Configurable budgets, consistent source eligibility, separate suites, external JSONL, p95, fallback frequency and relative timestamps for edge expiry |
+| Operator workflow | `demo.py`, `stub_demo.py`, `smoke.py`, `gemini.ps1` | Clean startup, explicit attempt limits, structured smoke output and controlled comparisons using the existing provider transport |
+| Tests | `test_phase2b.py`, `test_robustness.py` | Six initial regression tests, 44 named controls and 25 further tests covering semantics, safety, scoring and mocked providers |
+| Documentation | `README.md`, `AUDIT.md`, `EVALUATION.md`, `SESSION_CHECKPOINT.md` | Setup, regression evidence, evaluation contract, results and boundaries |
+
+The existing attribution mathematics, simulator, allowlisted probe and provider transport are retained. A proposal may ask for a discriminating observation. It cannot create a diagnosis. The planner’s `throughput` and `unclassified` candidates are for exploration. Extend `PREDICTIONS` for another permitted check. Before exposing any new verified class, define its proof and rejection conditions in the verifier, update the schema and scorer vocabulary, and add positive and negative controls.
+
+## What was verified
+
+- The original 90 tests passed before implementation. [All six audit regressions](AUDIT.md) failed as expected before their fixes and passed afterward. No original test was edited.
+- A clean export without generated output ran the scripted demo first. The full 165-test suite passed on Python 3.12.14 and Python 3.13.5. The second run disabled third-party site packages. Both used loopback sockets for local HTTP tests.
+- All nine simulator cases, seeded blind selection, joint without replay, the scripted planner and a separate lab/probe/attach cycle ran successfully. Available JSON sidecars matched the embedded reports.
+- The nine original and 44 expanded A reports plus the 13 demonstration reports yielded **66 HTML files, 339 views and 4,426 citation clicks**. Draft 2020-12 checks and scripted Chromium interactions passed, including restoration and widths of 390 and 1,280 pixels. Chromium loaded trusted generated HTML in memory with networking offline.
+- Both offline arms ran through the JSONL prediction and grading CLIs on both suites at all three budgets. At budget five, exporter and standalone summaries matched apart from timing. The external Q7 format example passed. Raw local logs and scores are ignored under `output/phase2b`.
+- Gemini requests were mocked at the planner and HTTPS transport boundaries. The mocked demo exercised request formatting, ranking revision and usage reporting. PowerShell was unavailable in Cloud, so the Windows wrapper and real Gemini compatibility are unverified.
+
+## Measured results at a five-read cap
+
+These are single runs on known development data. A is deterministic with replay. D_rules is deterministic without replay. No provider arm was measured.
+
+| Measure | Original A | Original D_rules | Robustness A | Robustness D_rules |
+| --- | ---: | ---: | ---: | ---: |
+| Supported verdicts | 9/9 | 9/9 | 44/44 | 44/44 |
+| Incident precision, recall, F1 | 1, 1, 1 | 1, 1, 1 | 1, 1, 1 | 1, 1, 1 |
+| Confirmed incidents | 7/7 | 7/7 | 38/38 | 38/38 |
+| Correct false alarms | 2/2 | 2/2 | 3/3 | 3/3 |
+| Exact diagnosis with proof | 9/9 | 6/9 | 44/44 | 32/44 |
+| Root-cause accuracy on single-cause truth | 5/5 | 3/5 | 12/12 | 4/12 |
+| Multi-cause contributors | 2/2 | 0/2 | 12/12 | 4/12 |
+| Multi-cause F1 | 1 | 0 | 1 | 0.50 |
+| Appropriate abstention | 1/1 | 1/1 | 23/23 | 23/23 |
+| Cases with false blame | 0/9 | 0/9 | 0/44 | 0/44 |
+| Valid citations and relevant citations | 48/48 | 34/34 | 192/192 | 131/131 |
+| Evidence reads plus alert reads | 33 + 9 | 36 + 9 | 182 + 44 | 194 + 44 |
+| Median latency, ms | 1.47 | 1.34 | 0.68 | 0.78 |
+| p95 latency, ms | 4.75 | 5.25 | 0.99 | 1.15 |
+| Provider attempts, fallbacks, tokens | 0, 0, 0 | 0, 0, 0 | 0, 0, 0 | 0, 0, 0 |
+
+The expanded set has 38 incidents, three false alarms and three undetermined signals. The binary detection denominator is 41. Twenty-three cases merit abstention, including the three undetermined signals. Correct abstention is part of the exact score when the diagnosis kind matches. Sample p95 uses nearest rank. These in-memory timings exclude startup, rendering and grading and vary between runs.
+
+| Read cap | Original A | Original D_rules | Robustness A | Robustness D_rules |
+| --- | --- | --- | --- | --- |
+| 3 | 5/9 in 27 reads | 5/9 in 27 | 28/44 in 126 | 28/44 in 126 |
+| 4 | 9/9 in 32 reads | 6/9 in 32 | 44/44 in 162 | 32/44 in 162 |
+| 5 | 9/9 in 33 reads | 6/9 in 36 | 44/44 in 182 | 32/44 in 194 |
+
+The table shows exact diagnoses and total evidence reads without the one signal per case. A three-read budget can leave the investigator without change or contract history. Four reads were enough here. Keep the five-read default pending independent validation.
+
+## Demonstration and remaining work
+
+Run `python -B evaluate.py --suite robustness --export-dev --reports`. Open `output/robustness/reports/obs001.html` and trace the filter change, restoration and input shift. Hide change history and then metrics. Restore the original evidence. Follow the [judge walkthrough](README.md#what-to-show-a-judge) for the joint 35/85 split, recovery and throughput controls. B, C and D have no measured live results.
+
+### Optional local Gemini evaluation
+
+Use these commands individually from the repository root in an authorized PowerShell process with a preconfigured credential. Stop on a failed smoke check. The configured default is `gemini-3.5-flash-lite`. Override it with `-Model`. The caps apply separately and can incur costs. [The evaluation guide](EVALUATION.md#gemini-evaluation) explains the other arms and usage fields.
+
+```powershell
+.\gemini.ps1 -Step Smoke -AuthorizeAttempts 1
+.\gemini.ps1 -Step Demo -ToolBudget 4 -AuthorizeAttempts 2
+.\gemini.ps1 -Step Compare -Arm C -Count 3 -ToolBudget 4 -AuthorizeAttempts 6
+```
+
+The comparison runs A and C with the same four-read cap on the first three original development cases. Inspect the prediction files and usage records in `output/comparison-*`. A fallback can yield a correct diagnosis even when the provider never returned a usable ranking.
+
+### Level 1 assessment
+
+**Readiness.** The synthetic Level 1 investigation is demonstrable. A successful benchmark answers questions about these authored proofs only. The scorer checks the structured result, while tests separately check timeline roles, withdrawals and UI behavior. The next milestone is an independently authored, frozen blind comparison and verification against the official organizer interface and scoring rules.
+
+The direct watermark and input provenance remain trusted assumptions. Changing paths need explicit history. The engine cannot prove propagation from reachability or simultaneous timestamps. Its stable-yield check needs comparable batches. Replay covers deterministic membership filters and can miss hidden transformations. Confidence is uncalibrated. Sensitive data must be removed upstream. The system never offers a repair action.
+
+---
+
+<details>
+<summary>Historical Phase 2A checkpoint at 590f105</summary>
+
 # TracePilot | Phase 2A complete
 
 The working project is `D:\Projects\TracePilot` on local branch `main`. Baseline `c182bd9` contains the 45-test Level 1 prototype. The Phase 2A implementation, tests and documentation are in the commit containing this checkpoint. Run `git log -2 --oneline` to see both IDs. No remote or publication is needed.
@@ -63,3 +149,5 @@ Freeze independent sanitized cases and gold proof sets under separate custody. I
 ## Historical context
 
 The earlier prototype grew from 28 to 45 tests. That session added joint and retry controls, independent alert and read adapters, evidence withdrawal, a bounded ranking protocol and the first development scorer. It also renamed the existing folder in place to TracePilot. Older offline results remain under `output/verification`. No official organizer interface was present during either review.
+
+</details>

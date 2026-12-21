@@ -1,5 +1,6 @@
 """Manual provider protocol check. Only run with explicit authorization and budget."""
 import argparse
+import json
 from planner import Planner
 
 
@@ -14,10 +15,17 @@ def main():
     if not policy.calls:
         raise SystemExit("No request sent. Check the model configuration and provider key.")
     call = policy.calls[0]
-    print("1 attempt",call["returned_model"],call["status"], call.get("kind"), call["duration_ms"], "ms", call["total_tokens"], "tokens")
+    summary = policy.summary()
+    result = {k:summary[k] for k in ("service","provider_attempts","request_budget","requested_model",
+                                   "prompt_revision","total_tokens","estimated_usd","failed_attempts")}
+    result.update({k:v for k,v in call.items() if k!="input"})
+    print(json.dumps(result, allow_nan=False))
     if call.get("kind") != "ranking":
         raise SystemExit("Structured ranking was not validated.")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except ValueError as error:
+        raise SystemExit(str(error))

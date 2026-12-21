@@ -1,6 +1,6 @@
-# TracePilot | Level 1 · Phase 2A
+# TracePilot | Level 1 · Phase 2B
 
-TracePilot investigates a freshness alert with read-only evidence. It checks whether data is actually late, traces the affected dependencies and tests explanations against observed runs. A successful job with 120 rows in and zero out can reflect a filter change, a shift in the arriving data, or both. The investigator can confirm a delay while withholding a unique explanation.
+TracePilot investigates a freshness alert with read-only evidence. It checks whether data is actually late, traces the affected dependencies and tests explanations against observed runs. A successful job with 120 rows in and zero out can reflect a filter change, a shift in the arriving data, or both. The investigator can confirm a delay while withholding a unique explanation. It checks which dependencies existed at each event, distinguishes lower traffic from partial processing loss and reports changes of mechanism over time.
 
 This is a synthetic practice system for the [IIT Madras FedEx SMART Center Hackathon](https://unstop.com/hackathons/shaastra-fedex-hackathon-2027-iit-madras-1866058). It has no access to a FedEx platform or organizer holdout. All default commands run offline with Python 3.10+ and standard-library SQLite. No installation or model key is needed.
 
@@ -8,30 +8,26 @@ This is a synthetic practice system for the [IIT Madras FedEx SMART Center Hacka
 
 ## Run the demonstration
 
-From PowerShell on the development machine, select the existing Python 3.13 interpreter and keep temporary files on D:. These settings apply to this terminal only.
+Use PowerShell or a Linux terminal in the repository root. Python 3.10+ with SQLite is sufficient. The tests and simulator demo need local loopback sockets. The in-memory evaluation and scripted demo work offline even without sockets.
 
-```powershell
-Set-Location -LiteralPath 'D:\Projects\TracePilot'
-$env:PATH = "$env:LOCALAPPDATA\Programs\Python\Python313;" + $env:PATH
-$work = (New-Item -ItemType Directory -Force -Path '.\output\verification').FullName
-$env:TEMP = $env:TMP = $env:TMPDIR = $env:PYTHONPYCACHEPREFIX = $env:PIP_CACHE_DIR = $work
-$env:PYTHONDONTWRITEBYTECODE = '1'
-$env:PYTHONUTF8 = '1'
-python -B --version
+```text
+python -B -m unittest -v
+python -B stub_demo.py
 python -B demo.py --case joint --seed 17 --at 2026-12-17T12:00:00Z
-Invoke-Item .\output\index.html
+python -B evaluate.py --export-dev --reports
+python -B evaluate.py --suite robustness --export-dev --reports
+python -B check_reports.py output/development/reports output/robustness/reports
 ```
 
-The latest report opens locally with no server or network assets. Each demo also keeps a timestamped folder under `output` containing `index.html`, `report.json`, `experiment.json`, `withdrawals.json` and `usage.json`. Use a local browser if a file preview disables JavaScript. The optional older reports in `examples` predate Phase 2A and are excluded from Git.
+Open `output/index.html` in a browser with JavaScript enabled. No server or network assets are needed. Each simulator run also writes a timestamped folder containing `index.html`, `report.json`, `experiment.json`, `withdrawals.json` and `usage.json`. The development exporters create their own folders. Generated files are ignored by Git. The optional report checker flags `--schema` and `--browser` use separately installed jsonschema and Playwright with Chromium. Use browser mode only with trusted, locally generated HTML.
 
 ### What to show a judge
 
-1. Select the citation on the first successful job with zero output. Check the row counts and timestamp. The target's last direct write confirms a 15-minute lag.
-2. Look at both input distributions under both rule versions. The investigator reproduces the two observed output counts before it trusts the two crossed calculations.
-3. Click **Hide unrelated changes**. Removing an off-path change preserves the result. Click **Hide change history**. The delay remains, but the filter calculation loses its evidence. **Hide metrics** removes independent confirmation of the incident. Restore **Original**.
-4. Run `python -B demo.py --case retry` and reopen the latest report. A linked retry succeeds after an earlier failure. A fresh direct watermark establishes a false alarm despite a stale monitor. Hiding runs removes the recovery timeline without changing that verdict.
-
-The withdrawal controls switch between verifier results computed from saved evidence. They issue no additional reads, provider requests or writes.
+1. Start with `output/robustness/reports/obs001.html`. A rule change first excludes the entire batch. The previous rule returns, but different input categories keep output at zero. Select the initiating and sustaining citations. Compare both episode matrices and the separate confidence assessments.
+2. Choose **Hide change history**. The delay remains, but no filter attribution is supported. **Hide metrics** removes confirmation of the incident. **Original** restores the full report. The verifier recomputes each view from retained records. The view replaces the timeline, citations, rankings, replay, actions and confidence together. It never reuses the original model conversation or spends a new read.
+3. Open `output/development/reports/dev07.html` for the joint replay below. Hiding an unrelated deployment preserves the attribution.
+4. Open `output/development/reports/dev09.html` for a successful linked retry. **Hide job runs** removes recovery information while the fresh direct watermark still establishes a false alarm.
+5. Compare `obs008.html` and `obs012.html` in the robustness reports. One loses yield under a stable rule. The other processes fewer incoming rows at the same yield. Both require an independent freshness check.
 
 ### Why the joint result matters
 
@@ -54,7 +50,7 @@ Read `report.diagnosis.kind` and `report.diagnosis.causes` for the structured re
 | `probe.py` | Fixed loopback GETs for the alert and five evidence sources. No redirects, arbitrary URLs, SQL, shell, live feed or repair operations. |
 | `investigation.py` | Compare direct freshness with the alert, follow upstream edges, choose bounded reads and repeat verification as evidence arrives. |
 | `planner.py` and `providers.py` | Rank explanations, predict discriminating observations and revise the ranking. Provider configuration belongs to the operator. |
-| `engine.py` and `attribution.py` | Check source, time, graph membership, failure and recovery, contracts, applied rule fingerprints and row-count consistency. Compute conditional effects and verify the final explanation independently of the planner. |
+| `engine.py`, `temporal.py` and `attribution.py` | Check source, time, graph membership, failure and recovery, contracts, applied rule fingerprints and row-count consistency. Compute conditional effects and verify the final explanation independently of the planner. |
 | `view.html` and `report.schema.json` | Render a local evidence report and define the structured report format. |
 | `benchmark.py`, `single_prompt.py`, `scorecard.py` | Produce label-blind predictions, run the optional one-shot baseline and grade frozen predictions separately. |
 
@@ -62,40 +58,35 @@ To connect a normalized adapter, call `investigate(read_source, alert_source=rea
 
 The optional adaptive planner proposes two to four ranked hypotheses from a closed vocabulary, including a joint input/filter explanation. Its first choice determines the next read. On the next opportunity it receives the previous ranking and new redacted observations. A contradictory leader, invented citation, extra field or unavailable tool fails validation. A legacy loopback reply can choose only a source and is labeled separately. The verifier can reject an accepted proposal after the next observation. A four-read regression test demonstrates that spending a read on an unrelated contract can leave insufficient evidence for a configuration diagnosis.
 
-## Offline tests and comparisons
+### Interpreting evidence
 
-```powershell
-python -B -m unittest -v
-python -B evaluate.py --export-dev
-python -B demo.py --case silent
-python -B demo.py --case drift
-python -B demo.py --case joint --no-replay
-python -B stub_demo.py
-Invoke-Item .\output\scripted\index.html
-```
+The report schema is v0.3. `episodes` lists observations in time order, including initiating, sustaining, contributing and recovered events. Each supported mechanism carries its evidence IDs. The top-level experiment is the first replay and each episode retains its own matrix. A stage recovery alone cannot establish target delivery. Simultaneous failures with no distinguishing request traces can remain ambiguous.
 
-The scripted demonstration starts with configuration, observes an unchanged filter fingerprint and changed inputs, then ranks input shift first. It makes two simulated choices and zero provider attempts. It tests the protocol, with no measurement of a live model's ability.
+`throughput` compares a successful batch with a per-batch `expected_rows_out` or a stable historical output/input ratio. Two or more productive, distinct pre-incident observations must agree for a historical comparison. An unchanged ratio with lower traffic is reported separately. A count shortfall is a symptom. A verified filter explanation also requires complete histograms, matching versions, a time-valid path and agreement with observed output. A fresh watermark can still coincide with a separate shortfall.
 
-Other exercises include `schema`, `throttle`, `denied`, `monitor`, `retry` and `missing`. `blind` samples the nine known exercises. A different seed does not create a holdout. To attach to a running simulation, launch `python -B lab.py --case blind --port 8765` and run `python -B demo.py --attach 8765` in a second configured terminal. The lab advances one simulated minute per five seconds. Its observer-only /live endpoint is outside the read client. Stop it with Ctrl+C.
+`confidence_detail` grades the incident verdict, unique cause and individual factors separately. Each assessment describes its evidence and remaining uncertainty. The original `confidence` field remains for compatibility. These grades are qualitative. The reports set remediation to disabled and require human approval for any action outside TracePilot. There is no remediation endpoint.
 
-The offline comparison uses the same nine development snapshots and one alert plus up to five source reads per case.
+## Offline comparisons
 
-| Measure | A · rules with replay | D_rules · rules without replay |
-| --- | ---: | ---: |
-| Correct incident detections | 7/7 | 7/7 |
-| Correct false alarms | 2/2 | 2/2 |
-| Supported single causes | 5/5 | 3/5 |
-| Joint contributors recovered in one case | 2/2 | 0/2 |
-| Correct abstentions on insufficient evidence | 1/1 | 1/1 |
-| Exact diagnoses with proof | 9/9 | 6/9 |
-| Cases with false blame | 0/9 | 0/9 |
-| Evidence reads, excluding nine signals | 33 | 36 |
+The simulator also supports `silent`, `drift`, `schema`, `throttle`, `denied`, `monitor`, `retry` and `missing`. Use `--no-replay` to compare the same case without replay. The seeded `blind` option selects a familiar exercise. For an existing lab, run `python -B lab.py --case blind --port 8765`, then `python -B probe.py --port 8765` and `python -B demo.py --attach 8765` in another terminal. Stop the lab with Ctrl+C. Its observer-only live feed stays outside the investigator.
 
-The measured difference concerns replay. Provider arms B (single prompt), C (adaptive) and D (adaptive without replay) remain unmeasured. Use the [evaluation protocol](EVALUATION.md) to keep independently authored gold files off the prediction machine. The development exporter generates visible answer examples for format testing only.
+The [evaluation protocol](EVALUATION.md) distinguishes nine original development scenarios and 44 additional authored controls. Both sets are known. At five evidence reads per alert, the two offline configurations produced these results.
+
+| Measure | Original A | Original D_rules | Robustness A | Robustness D_rules |
+| --- | ---: | ---: | ---: | ---: |
+| Supported verdicts | 9/9 | 9/9 | 44/44 | 44/44 |
+| Exact diagnoses with proof | 9/9 | 6/9 | 44/44 | 32/44 |
+| Single causes with proof | 5/5 | 3/5 | 12/12 | 4/12 |
+| Multi-cause contributors | 2/2 | 0/2 | 12/12 | 4/12 |
+| Appropriate abstentions | 1/1 | 1/1 | 23/23 | 23/23 |
+| False blame | 0/9 | 0/9 | 0/44 | 0/44 |
+| Evidence reads | 33 | 36 | 182 | 194 |
+
+A uses rules with replay. D_rules turns replay off. These measurements isolate the contribution of replay on development data. They do not measure live model performance. The scripted example in `output/scripted/index.html` revises its configuration guess to input shift after the filter fingerprint stays constant and the input changes. It makes two simulated choices with zero provider requests.
 
 ## Optional provider setup
 
-No authenticated endpoint was exercised for this phase. Use only approved synthetic data. Confirm competition rules, authorization, quota and cost limits before any provider request. Even a local gateway may forward requests or charge for them. Never place a key in a command literal, project file, prompt or report.
+No authenticated endpoint was exercised in Phase 2B. Use approved synthetic data only. Confirm the competition rules, service authorization, model availability, quota and cost cap before any provider request. A local gateway may forward requests or charge for them. Keep credentials outside the project, prompts, command literals and reports.
 
 | Planner | Configuration in the terminal |
 | --- | --- |
@@ -103,30 +94,22 @@ No authenticated endpoint was exercised for this phase. Use only approved synthe
 | `openai` | `TRACEPILOT_MODEL`, `TRACEPILOT_API_KEY` and an authorized HTTPS `TRACEPILOT_BASE_URL` including the API prefix, typically ending in /v1. The client appends /chat/completions. |
 | `local` | `TRACEPILOT_MODEL`, `TRACEPILOT_LOCAL_PORT` and optionally `TRACEPILOT_LOCAL_KEY`. Uses 127.0.0.1 and /v1/chat/completions. |
 
-### One authorized Gemini smoke test for later
+### Local Gemini workflow
 
-Use the [Google API key guide](https://ai.google.dev/gemini-api/docs/api-key) to obtain a key for the approved project and choose an authorized model ID with JSON responses. Start a fresh PowerShell session, run the D: setup above, then use this block **only after approval**. It prompts privately for the key, makes at most one request with a synthetic alert summary, disables retries and removes the temporary variables. A key must briefly be available as plain text in the process environment.
+Use an authorized PowerShell process with its credential already provisioned. Run the steps separately. The default requested model is `gemini-3.5-flash-lite`. Override it with `-Model` as needed. Availability and structured-output compatibility require a live check. Each command independently authorizes its maximum. Stop if the smoke check fails.
 
 ```powershell
-$env:TRACEPILOT_MODEL = Read-Host 'Authorized Gemini model ID'
-$key = Read-Host 'Gemini API key' -AsSecureString
-try {
-    $env:GEMINI_API_KEY = [System.Net.NetworkCredential]::new('', $key).Password
-    python -B .\smoke.py --provider gemini --authorize-live-request
-    if ($LASTEXITCODE -ne 0) { throw 'The structured ranking was not validated.' }
-} finally {
-    Remove-Item Env:\GEMINI_API_KEY, Env:\TRACEPILOT_MODEL -ErrorAction SilentlyContinue
-    $key.Dispose()
-    Remove-Variable key
-}
+.\gemini.ps1 -Step Smoke -AuthorizeAttempts 1
+.\gemini.ps1 -Step Demo -ToolBudget 4 -AuthorizeAttempts 2
+.\gemini.ps1 -Step Compare -Arm C -Count 3 -ToolBudget 4 -AuthorizeAttempts 6
 ```
 
-A successful smoke test reports one attempt, the returned model if supplied, `accepted ranking`, latency and token count or unknown. That verifies one protocol response. An adaptive investigation requires separate authorization and can make up to two attempts. Its optional `--retry-transient` retries a 429 or 503 once within the same cap. Timeouts do not trigger retries. The socket timeout defaults to 15 seconds and accepts 1–30 via `TRACEPILOT_TIMEOUT_SECONDS`.
+The demo requests adaptive guidance on the drift case. Inspect `usage.json` alongside the report. The comparison saves separate prediction streams and scorecards for A and the requested arm under a unique `output/comparison-*` directory. The script restores the model variable when finished. Cloud verification used mock transports. The PowerShell wrapper itself has not been run in Windows.
 
-Inspect `usage.json` for execution mode, prompt revision, requested and returned model, attempts, token counts, fallback, proposal review and elapsed time. The adaptive planner receives aggregates and temporary aliases. The single-prompt arm receives normalized, aliased evidence with relative timestamps. Unknown usage stays null. For a rough cost estimate only, set `TRACEPILOT_INPUT_USD_PER_MILLION` and `TRACEPILOT_OUTPUT_USD_PER_MILLION` to applicable rates. Provider billing can differ.
+The [provider workflow](EVALUATION.md#gemini-evaluation) covers B, C and D, costs, retries, and how to distinguish fallback from an accepted response.
 
-## Boundaries and next validation
+## Boundaries
 
-The adapter assumes UTC lag alerts, direct target watermarks and synthetic identifiers. A path establishes reachability. It cannot prove delivery or causation. The transform detector focuses on complete output loss from nonempty input. A verified lag is medium below twice the threshold and high from twice the threshold. Confidence labels are uncalibrated. The lab is unauthenticated and intended for loopback only. Use sanitized data because structural filtering cannot recognize every personal identifier.
+The adapter accepts normalized UTC lag signals and synthetic structural identifiers. A verified lag is medium below twice the threshold and high from twice the threshold onward. A dependency path establishes reachability. Without explicit traces the system cannot prove delivery, intent or operational responsibility. Replay assumes a deterministic categorical filter. Historical yield can be misleading for seasonal or heterogeneous traffic. The simulator is unauthenticated and bound to loopback. Sanitize input upstream because structural filtering cannot recognize every personal identifier.
 
-The next priority is an independently authored frozen test set covering partial loss, concurrent failures, misleading deploys, stale telemetry and unseen graph shapes. Evaluate rules first. Compare provider arms only after authorization and an explicit cost cap. The project remains read-only at Level 1. It executes no fixes.
+The repository contains a team summary of the hackathon requirements. Official integration, organizer scoring, unseen incidents and real provider performance remain unverified.

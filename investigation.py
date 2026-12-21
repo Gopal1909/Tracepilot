@@ -2,17 +2,60 @@
 from time import perf_counter
 from typing import Protocol
 from http.client import HTTPException
-from engine import is_bad, ids, DuplicateID
+from engine import is_bad, ids, DuplicateID, baseline
 from engine import clean_alert,retrieve,verify,paths,PURPOSE,utc,TOOLS
 from planner import Planner
+from temporal import Lineage, throughput
+
+
+def assess_hypotheses(report, data):
+    """Rank by observed support, independently of any planner or withdrawn source."""
+    if report["verdict"] != "incident":
+        return []
+    facts = observations(report["alert"], data)
+    supported = {}
+    for factor in report["confidence_detail"]["factors"]:
+        supported.setdefault(factor["factor"], []).extend(factor["evidence_ids"])
+    ranked = []
+    for name in dict.fromkeys([*supported, "configuration", "input_shift", "contract", "refusal",
+                               "throughput", "unclassified"]):
+        if name == "refusal" and set(supported) & {"authorization", "dependency"}:
+            continue
+        pro = list(dict.fromkeys(supported.get(name, [])))
+        against = [] if pro else facts["against"].get(name, [])
+        if name == "throughput":
+            pro = list(dict.fromkeys(i for row in report["throughput"] if row["kind"] == "partial_loss"
+                                     for i in row["evidence_ids"]))
+        if name == "unclassified" and report["diagnosis"]["causes"]:
+            continue
+        ranked.append(dict(hypothesis_id=name, support=pro, counterevidence=against,
+                           assessment="supported" if pro else "weakened" if against else "open"))
+    return sorted(ranked, key=lambda h: ("supported", "open", "weakened").index(h["assessment"]))
+
+
+def publish(report, data, decisions):
+    report["hypotheses"] = assess_hypotheses(report, data)
+    cited = {i for d in decisions for h in d["hypotheses"] for i in h["cited_ids"]}
+    cited.update(i for d in decisions for i in d["revision"]["counterevidence"])
+    cited.update(i for h in report["hypotheses"] for i in h["support"] + h["counterevidence"])
+    cited -= {e["record"]["id"] for e in report["evidence"]}
+    report["evidence"].extend(dict(source=k, record=r) for k, rows in data.items()
+                              for r in rows if r["id"] in cited)
 
 
 def challenge(alert,data, *, replay_enabled=True):
     """Rerun just the verifier. No model requests, simulator controls or writes."""
     def result(trimmed):
         report,replay=verify(alert,trimmed,replay_enabled=replay_enabled)
+        publish(report, trimmed, [])
+        report["actions"] = [dict(tool=k, purpose=PURPOSE[k], result=f"{len(v)} retained records")
+                             for k, v in trimmed.items()]
+        # Never replay the original provider conversation, actions, or citations.
+        usage = dict(mode="withdrawal", execution="reverification", decisions=[], proposal_review=None,
+                     tool_calls=0, model_calls=0, provider_attempts=0, accepted_choices=0,
+                     total_tokens=0, replay_enabled=replay_enabled)
         cause=report["root_cause"]
-        return dict(verdict=report["verdict"],domain=report["domain"],confidence=report["confidence"],
+        return dict(report=report, usage=usage, experiment=replay, verdict=report["verdict"],domain=report["domain"],confidence=report["confidence"],
                     cause=cause["statement"] if cause else None,missing=report["missing"],
                     finding=report["finding"]["statement"],replay=replay,diagnosis=report["diagnosis"])
     variants={}
@@ -43,21 +86,19 @@ def observations(alert, data):
     facts = dict(cited_ids=ids(metric), against={}, confirmed_lag=True,
                  retrieved=list(data), failed_runs=0, refusals=0, input_without_output=0)
     runs = data.get("runs", [])
-    edges = data.get("lineage", [])
-    upstream = paths(edges, alert["target"])
-    # History-first plans can observe a revision, but cannot infer its effect yet.
+    graph = Lineage(data.get("lineage", []), alert["target"])
     for source, key in (("changes","allowed"), ("contracts","fields")):
         if source in data:
             facts[source + "_updates"] = sum(
-                key in row and last < utc(row["at"]) <= end and
-                all(utc(e["at"]) <= utc(row["at"]) for e in upstream[row["component"]])
-                for row in data[source] if row["component"] in upstream)
-    bad = [r for r in runs if r["component"] in upstream and last < utc(r["at"]) <= end and is_bad(r)]
+                key in row and last < utc(row["at"]) <= end and graph.linked(row)
+                for row in data[source])
+    flows = throughput(runs, last)
+    bad = [r for r in runs if last < utc(r["at"]) <= end and graph.linked(r)
+           and (is_bad(r) or flows.get(r["id"], {}).get("kind") == "partial_loss")]
     if not bad:
         return facts
     first = utc(bad[0]["at"])
-    graph = paths([e for e in edges if utc(e["at"]) <= first], alert["target"])
-    rows = [r for r in bad if utc(r["at"]) == first and r["component"] in graph]
+    rows = [r for r in bad if utc(r["at"]) == first]
     facts.update(failed_runs=sum(r.get("outcome") == "failed" for r in rows),
                  refusals=sum(r.get("http_status",0) >= 400 for r in rows))
     if len(rows) != 1:
@@ -66,14 +107,13 @@ def observations(alert, data):
     facts["cited_ids"] += ids(run)
     if run.get("outcome") == "failed":
         facts["against"] = {k:ids(run) for k in ("configuration","input_shift")}
-    if run.get("outcome") != "success" or run.get("rows_out") != 0 or not run.get("rows_in"):
+    if run.get("outcome") != "success" or not run.get("rows_in") or "rows_out" not in run:
         return facts
-    facts.update(input_without_output=1, rows_in=run["rows_in"], rows_out=0)
+    facts.update(input_without_output=int(run["rows_out"] == 0), partial_loss=run["rows_out"] > 0,
+                 rows_in=run["rows_in"], rows_out=run["rows_out"])
     facts["against"]["contract"] = ids(run)
-    previous = [r for r in runs if r["component"] == run["component"] and utc(r["at"]) <= last
-                and r.get("outcome") == "success" and r.get("rows_out",0)>0]
-    if previous:
-        good = previous[-1]
+    good = baseline([r for r in runs if r["component"] == run["component"]], graph, last)
+    if good and graph.baseline_path(good, run) is not None:
         facts["cited_ids"] += ids(good)
         if good.get("applied_filter") and run.get("applied_filter"):
             facts["filter_changed"] = good["applied_filter"] != run["applied_filter"]
@@ -125,7 +165,7 @@ def investigate(read: ReadSource, planner=None, *, alert_source: AlertSource | N
 
         while True:
             report,exp=verify(alert,data,replay_enabled=replay_enabled)
-            if report["root_cause"] or exp or len(data)>=tool_budget:
+            if report["diagnosis"]["causes"] or len(data)>=tool_budget:
                 break
             remaining=[k for k in ("runs","changes","contracts") if k not in data]
             features=observations(alert,data)
@@ -137,11 +177,15 @@ def investigate(read: ReadSource, planner=None, *, alert_source: AlertSource | N
                 default=remaining[0]
             tool,by=policy.choose(features,remaining,default)
             collect(tool,by)
-    # Preserve the normalized records behind any planner observation, even on abstention.
-    cited = {i for d in policy.decisions for h in d["hypotheses"] for i in h["cited_ids"]}
-    cited -= {e["record"]["id"] for e in report["evidence"]}
-    report["evidence"].extend(dict(source=k, record=r) for k,rows in data.items()
-                              for r in rows if r["id"] in cited)
+            decision = policy.decisions[-1]
+            after = observations(alert, data)
+            decision["observation"] = dict(source=tool, result=actions[-1]["result"],
+                signals={k: after[k] for k in ("failed_runs", "refusals", "partial_loss",
+                    "input_without_output", "filter_changed", "distribution_changed",
+                    "contracts_updates", "changes_updates") if k in after})
+    publish(report, data, policy.decisions)
+    if policy.decisions:
+        policy.decisions[-1]["verified_causes"] = report["diagnosis"]["causes"]
     report["actions"]=actions
     withdrawals=challenge(alert,data,replay_enabled=replay_enabled)
     totals=policy.summary()
@@ -156,6 +200,6 @@ def investigate(read: ReadSource, planner=None, *, alert_source: AlertSource | N
             outcome="unsupported" if not expected else "consistent" if set(proposed)==expected else "rejected",
             evidence_ids=report["diagnosis"]["evidence_ids"])
     totals["read_calls_including_alert"]=1+len(actions)
-    totals.update(tool_budget=tool_budget,replay_enabled=replay_enabled,tool_calls=len(actions),signal_reads=1,connector="normalized freshness v3",
+    totals.update(tool_budget=tool_budget,replay_enabled=replay_enabled,tool_calls=len(actions),signal_reads=1,connector="normalized freshness v4",
                   duration_ms=round((perf_counter()-start)*1000,2))
     return dict(report=report,experiment=exp,withdrawals=withdrawals,usage=totals)

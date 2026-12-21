@@ -14,32 +14,39 @@
 <div class="layout">
 <article>
 <section class="panel hero"><div class="eyebrow" id="kind"></div><h2 id="cause"></h2><p class="muted" id="check"></p><div class="subtitle" id="stats"></div></section>
+<section class="panel" id="timeline"><h2>Timeline</h2><div id="episodes"></div></section>
 <section class="panel" id="experiment"><div class="row"><h2 id="exp-title">Same batch, two filters</h2><span class="tag">Read-only replay</span></div><p class="muted" id="batch"></p><div id="bars"></div><p class="muted spacer" id="scope"></p></section>
 <section class="panel"><h2>What happened</h2><p class="muted">Select a citation to inspect its source record.</p><div id="steps"></div><div id="alternatives"></div><div id="missing"></div></section>
 </article>
 <aside>
 <section class="panel"><h2>Challenge the diagnosis</h2><p class="muted">Hide one evidence source. Compare the result with the original finding.</p><div id="options"></div><div aria-live="polite" id="impact"></div><p class="muted spacer">These checks reran the verifier on saved observations. They made no changes to the pipeline.</p></section>
 <section class="panel" id="source"><div class="row"><h2>Evidence</h2><span class="tag" id="source-name"></span></div><p class="muted" id="record-name"></p><pre id="record" tabindex="0"></pre></section>
+<section class="panel"><h2>Confidence by claim</h2><div id="grades"></div></section>
 <section class="panel"><h2>Investigation log</h2><p class="muted" id="cost"></p><div id="actions"></div></section>
 </aside>
-</div><footer>TracePilot &nbsp; / &nbsp; Local development report. Confidence describes the strength of observed evidence. Times in UTC.</footer>
+</div><footer>TracePilot &nbsp; / &nbsp; Read only. Remediation is disabled. Any action requires human approval. Times in UTC.</footer>
 </main>
 <script type="application/json" id="data">__REPORT_JSON__</script>
 <script>
 'use strict'
 const $=id=>document.getElementById(id), put=(id,x)=>$(id).textContent=x
-const {report:r,usage:u,experiment:e,withdrawals:w}=JSON.parse($('data').textContent)
+const original=JSON.parse($('data').textContent)
 const nice=s=>s.split('_').join(' ').replace(/^./,c=>c.toUpperCase())
 function add(root,tag,cls,text){const el=document.createElement(tag);if(cls)el.className=cls;if(text!==undefined)el.textContent=text;root.append(el);return el}
-put('mode',u.mode==='stub'?'SCRIPTED STUB':u.execution==='fallback'?'POLICY FALLBACK':!u.model_calls?'OFFLINE RULES':!u.accepted_choices?'POLICY FALLBACK':(u.mode==='local'?'LOCAL GATEWAY · UNVERIFIED':'PROVIDER GUIDANCE')+(u.fallback?' + FALLBACK':''))
+function render({report:r,usage:u,experiment:e}, title, button){
+for(const id of ['stats','check','bars','batch','scope','episodes','grades','steps','alternatives',
+                 'missing','actions','source-name','record-name','record','impact'])$(id).replaceChildren()
+$('experiment').classList.remove('hide')
+put('exp-title','Same batch, two filters')
+put('mode',u.mode==='withdrawal'?'SAVED EVIDENCE · RECHECK':u.mode==='stub'?'SCRIPTED STUB':u.execution==='fallback'?'POLICY FALLBACK':!u.model_calls?'OFFLINE RULES':!u.accepted_choices?'POLICY FALLBACK':(u.mode==='local'?'LOCAL GATEWAY · UNVERIFIED':'PROVIDER GUIDANCE')+(u.fallback?' + FALLBACK':''))
 put('at',r.alert.at.replace('T',' · ').replace('Z',' UTC'))
 put('signal','Reported delay of '+r.alert.observed+' minutes')
 put('target',r.alert.target+'   /   Alert threshold ≥ '+r.alert.threshold+' min')
 put('verdict',nice(r.verdict))
-put('kind',r.diagnosis.causes.length>1?'Multiple replay contributors':r.root_cause?'Supported explanation':r.verdict==='false_alarm'?'Alert check':'Cause unresolved')
+put('kind',r.diagnosis.causes.length>1?'Multiple contributors':r.root_cause?'Supported explanation':r.verdict==='false_alarm'?'Alert check':'Cause unresolved')
 put('cause',r.root_cause?.statement??r.finding.statement)
 if(r.root_cause)put('check',r.finding.statement)
-for(const [name,value] of Object.entries({Domain:r.domain,Severity:r.severity,Confidence:r.confidence})){const span=add($('stats'),'span','',name+'  ');add(span,'b','',nice(value))}
+for(const [name,value] of Object.entries({Domain:r.domain,Severity:r.severity,'Verdict confidence':r.confidence_detail.incident.level})){const span=add($('stats'),'span','',name+'  ');add(span,'b','',nice(value))}
 if(!e){$('experiment').classList.add('hide')}else{
 const drift=e.mode==='inputs', dist=obj=>Object.entries(obj).map(([k,v])=>k+' × '+v).join(' / ')
 if(e.mode==='joint'){
@@ -70,6 +77,7 @@ put('scope',drift?'The allowed set stayed the same. Replaying both input distrib
 }
 }
 if(e?.attribution){
+ if(r.episodes.length>1)put('exp-title',$('exp-title').textContent+' · '+e.at.slice(11,19)+' UTC')
  const a=e.attribution
  const x=a.loss_shapley
  add($('bars'),'p','small spacer','Attributed row loss · input '+x.input+' · filter '+x.filter+' · interaction '+a.interaction_loss)
@@ -83,33 +91,71 @@ put('record',JSON.stringify(v.record,null,2))
 document.querySelectorAll('[data-key]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.key===id))
 if(scroll){$('record').focus({preventScroll:true});const a=$('source').getBoundingClientRect();if(a.bottom>window.innerHeight||a.top<0)$('source').scrollIntoView({block:'center'})}
 }
+function cite(node,keys){
+ if(!keys.length)return
+ const links=add(node,'div','citations')
+ for(const id of keys){
+  const b=add(links,'button','',ev.get(id).source+' · '+id.slice(-5))
+  b.dataset.key=id
+  b.title=id
+  b.onclick=()=>pick(id,true)
+ }
+}
+$('timeline').classList.toggle('hide', !r.episodes.length)
+for(const ep of r.episodes){
+ const d=add($('episodes'),'div','rule')
+ add(d,'h3','',ep.at.replace('T',' ').replace('Z',' UTC')+' · '+nice(ep.role))
+ add(d,'p','small',ep.component+' · '+(ep.causes.map(nice).join(' + ')||'Observation'))
+ add(d,'p','',ep.statement)
+ if(ep.replay)add(d,'p','mono','Replay counts '+ep.replay.matrix.map(row=>row.join(' / ')).join('  ·  '))
+ cite(d,ep.evidence_ids)
+}
+const grades=r.confidence_detail
+for(const [name,grade] of [['Incident verdict',grades.incident],['Unique cause',grades.root_cause],
+                          ...grades.factors.map(g=>[nice(g.factor)+' · '+nice(g.role),g])]){
+ const d=add($('grades'),'div','rule')
+ add(d,'h3','',name+' · '+nice(grade.level))
+ add(d,'p','small',grade.reason)
+ if(grade.needed.length)add(d,'p','muted',grade.needed.join(' '))
+ cite(d,grade.evidence_ids)
+}
 let first=null
 for(const [j,step] of [...r.chain,r.finding,...(r.root_cause?[r.root_cause]:[])].entries()){
 const d=add($('steps'),'div','step');add(d,'span','num',j+1)
 const b=add(d,'div');add(b,'p','',step.statement);const links=add(b,'div','citations')
 for(const id of step.evidence_ids){const cite=add(links,'button','',(ev.get(id)?.source??'missing')+' · '+id.slice(-5));cite.dataset.key=id;cite.title=id;cite.onclick=()=>pick(id,true);first=first??id}
 }
-pick(e?.evidence_ids[1]??first)
 if(r.alternatives.length){add($('alternatives'),'hr');add($('alternatives'),'h3','','Competing explanations');for(const a of r.alternatives){const d=add($('alternatives'),'div','rule');add(d,'p','small',a.hypothesis+' · '+nice(a.assessment));const links=add(d,'div','citations');for(const id of a.evidence_ids){const b=add(links,'button','',ev.get(id).source+' · '+id.slice(-5));b.dataset.key=id;b.onclick=()=>pick(id,true)}}}
 if(r.missing.length){add($('missing'),'hr');add($('missing'),'h3','','Still needed');for(const msg of r.missing)add($('missing'),'p','small',msg)}
-const base={diagnosis:r.diagnosis,verdict:r.verdict,cause:r.root_cause?.statement??null,confidence:r.confidence,finding:r.finding.statement,missing:r.missing}
-const labels={'Unrelated changes':'Hide unrelated changes',changes:'Hide change history',runs:'Hide job runs',metrics:'Hide metrics',contracts:'Hide contracts',lineage:'Hide dependencies'}
-function present(title,x,b){
-for(const child of $('options').children)child.setAttribute('aria-pressed',String(child===b))
-const outcome=$('impact');outcome.replaceChildren()
-const changed=base.diagnosis.kind!==x.diagnosis.kind||base.cause!==x.cause||x.verdict!==base.verdict
-outcome.dataset.change=String(changed)
-add(outcome,'h3','',title==='Original'?'Original finding':!changed?'Finding unchanged':x.verdict==='undetermined'?'Incident unverified':!x.cause?'Cause withdrawn':'Finding changed')
-add(outcome,'p','small',nice(x.verdict)+' · Confidence '+x.confidence)
-add(outcome,'p','',x.cause??x.finding)
-if(!x.cause&&x.missing.length)add(outcome,'p','small',x.missing.join(' '))
+if(r.hypotheses.length){
+ add($('alternatives'),'h3','spacer','Current evidence ranking')
+ for(const [i,h] of r.hypotheses.entries()){
+  const d=add($('alternatives'),'div','rule')
+  add(d,'p','small',(i+1)+'. '+nice(h.hypothesis_id)+' · '+nice(h.assessment))
+  cite(d,h.support.concat(h.counterevidence))
+ }
 }
-for(const [key,val] of Object.entries({Original:base,...w})){const btn=add($('options'),'button','',labels[key]??key);btn.onclick=()=>present(key,val,btn)}
-$('options').firstChild.click()
-put('cost',u.tool_calls+' tool reads · '+u.accepted_choices+' of '+u.model_calls+(u.mode==='stub'?' scripted calls used':' model calls used')+' · '+(u.total_tokens??'unknown')+' tokens · '+u.duration_ms+' ms')
+for(const child of $('options').children)child.setAttribute('aria-pressed',String(child===button))
+const base=original.report
+const changed=JSON.stringify([base.diagnosis,base.chain,base.verdict,base.confidence_detail])!==
+              JSON.stringify([r.diagnosis,r.chain,r.verdict,r.confidence_detail])
+const outcome=$('impact')
+outcome.dataset.change=String(changed)
+add(outcome,'h3','',title==='Original'?'Original finding':!changed?'Finding unchanged':
+    r.verdict==='undetermined'?'Incident unverified':base.verdict===r.verdict&&base.diagnosis.kind===r.diagnosis.kind?
+    'Verdict retained · evidence changed':'Finding changed')
+add(outcome,'p','small',nice(r.verdict)+' · '+nice(r.diagnosis.kind))
+add(outcome,'p','',r.root_cause?.statement??r.finding.statement)
+put('cost',u.mode==='withdrawal'?'Recomputed from retained records. No new reads or requests.':
+ u.tool_calls+' tool reads · '+u.accepted_choices+' of '+u.model_calls+
+ (u.mode==='stub'?' scripted calls used':' model calls used')+' · '+(u.total_tokens??'unknown')+' tokens · '+u.duration_ms+' ms')
 for(const decision of u.decisions){
  const d=add($('actions'),'div','rule')
  add(d,'h3','',nice(decision.by)+' · inspect '+decision.tool)
+ add(d,'p','small',decision.reason)
+ const revision=decision.revision
+ if(revision.previous)add(d,'p','muted',nice(revision.previous)+' → '+nice(revision.current)+' · '+nice(revision.change))
+ cite(d,revision.counterevidence)
  for(const [i,h] of decision.hypotheses.entries()){
   add(d,'p','small',(i+1)+'. '+nice(h.hypothesis_id)+' · '+nice(h.expected_observation)+(h.counterevidence.length?' · counterevidence observed':''))
   const links=add(d,'div','citations')
@@ -121,5 +167,14 @@ for(const decision of u.decisions){
 }
 if(u.proposal_review)add($('actions'),'p','small spacer','Final proposal · '+nice(u.proposal_review.outcome)+' after evidence checks')
 for(const action of r.actions){const d=add($('actions'),'div','rule');add(d,'h3','',nice(action.tool));add(d,'p','small',action.purpose);add(d,'p','muted',action.result)}
+pick(e?.evidence_ids[1]??first)
+}
+const labels={'Unrelated changes':'Hide unrelated changes',changes:'Hide change history',runs:'Hide job runs',
+              metrics:'Hide metrics',contracts:'Hide contracts',lineage:'Hide dependencies'}
+for(const [key,val] of Object.entries({Original:original,...original.withdrawals})){
+ const btn=add($('options'),'button','',labels[key]??key)
+ btn.onclick=()=>render(val,key,btn)
+}
+$('options').firstChild.click()
 </script>
 </html>

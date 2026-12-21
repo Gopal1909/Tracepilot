@@ -1,3 +1,26 @@
+# TracePilot Phase 2B regression record
+
+The Cloud checkout on branch `work` matched Phase 2A commit `590f105`. All 90 tests passed before implementation. The six new tests in `test_phase2b.py` then failed against that unmodified implementation. The same six passed after the fixes. Existing test files were preserved.
+
+| Regression | Before | Behavior verified in Phase 2B |
+| --- | --- | --- |
+| Change of mechanism without recovery | A changed filter explained only the first empty run. The investigator returned a single cause after the original rule returned and the input changed. | `engine.investigate_window` compares each distinct observed state with the productive reference. The two supported periods have separate replay matrices and initiating and sustaining roles. The result has two factors and a null unique cause. |
+| Future edge | A failure before a neighboring node joined the graph displaced the first relevant failure. The result became insufficient. | `temporal.Lineage` evaluates inclusive start and exclusive expiry at each event before selecting evidence. `investigation.observations` uses the same timing. The original configuration proof survives. |
+| Repeated publication | Repeating a producer version with fields in another order displaced the earlier compatible contract. | `temporal.publications` collapses adjacent equivalent sets. It preserves the transition ID, genuine reversions and consumer requirements. Incompatible simultaneous versions prevent blame. |
+| Partial loss | A successful 120-in, 1-out run was ignored. The report asked for counts that were already available. | `temporal.throughput` detects the deviation from historical yield. The filter predicts zero, so it cannot explain one output row. The report cites the shortfall and withholds blame. |
+| Clean scripted demo | The first command on a clean export raised FileNotFoundError for output/scripted. | `stub_demo.py` creates parents and implements its scripted response without importing test helpers. It ran first with no output directory. |
+| Evidence withdrawal | Removing runs left the retry timeline visible. The stored comparison had no replacement timeline. | `investigation.challenge` recomputes a full report from the remaining sources. `view.html` replaces all dependent content. The retry steps disappear and the fresh watermark still supports a false alarm. |
+
+### Additional controls
+
+Additional checks exposed six further gaps before correction. A shared downstream block no longer identifies two unrelated refusals. Downstream recovery now weakens a continuing-delay explanation. Declared zero expected output avoids a spurious filter accusation. A fresh direct write can coexist with a separate throughput shortfall. A conflicting baseline no longer generates planner counterevidence. The grader rejects a replay-enabled prediction relabeled as a no-replay run.
+
+Four final checks failed before a follow-up fix. A new producer connection could be blamed for a contract transition without any proof it supplied the productive batch. A gap between routes could still allow replay. A new shortcut could displace the longer path that covered both observations. A bare output count without a successful outcome could trigger a recovery claim. These cases now require a continuous path for the comparison, producer linkage at the reference batch for a contract claim and a successful batch or request for recovery.
+
+All Phase 2B exercises are authored development observations. See [the verification record](SESSION_CHECKPOINT.md) for measurements and limits. The following historical review describes the earlier baseline.
+
+---
+
 # TracePilot Phase 2A architecture review
 
 The review covers the code at local commit `c182bd9`. Codex inspected the implementation and ran failure probes before editing the solver. This is an internal review. No external auditor, production data or organizer holdout was involved.

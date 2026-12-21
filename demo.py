@@ -59,13 +59,16 @@ def main():
     p.add_argument("--at",help="Fixed UTC alert time, for example 2026-12-17T12:00:00Z")
     p.add_argument("--seed",type=int,default=None)
     p.add_argument("--planner",choices=["offline","gemini","openai","local"],default="offline")
+    p.add_argument("--authorize-provider-attempts", type=int, choices=[0,1,2], default=0)
     p.add_argument("--retry-transient",action="store_true",help="Retry one HTTP 429/503 inside the two-attempt cap")
     p.add_argument("--tool-budget",type=int,choices=[3,4,5],default=5)
     p.add_argument("--no-replay",action="store_true")
     args=p.parse_args()
     if args.seed is None:
         args.seed=int.from_bytes(os.urandom(4),"big")
-    policy=Planner(args.planner,retry=args.retry_transient)
+    if (args.planner == "offline") != (args.authorize_provider_attempts == 0):
+        p.error("For a live planner authorize 1 or 2 provider attempts. Offline requires zero.")
+    policy=Planner(args.planner,retry=args.retry_transient,limit=args.authorize_provider_attempts or 2)
     with source(args) as port:
         result=investigate(lambda key:read(key,port),policy,alert_source=lambda:read("alert",port),
                            tool_budget=args.tool_budget,replay_enabled=not args.no_replay)
@@ -95,6 +98,8 @@ def main():
     print("Reads:",u["tool_calls"],"| Model requests:",u["model_calls"],"| Accepted choices:",u["accepted_choices"])
     if u["failed_attempts"]:
         print("Warning: a planner call failed validation or was unavailable. See usage.json for details.")
+    print("Provider attempts:", u["provider_attempts"], "of", u["request_budget"],
+          "| Fallback:", u["fallback"], "| Tokens:", u["total_tokens"], "| Elapsed ms:", u["duration_ms"])
     print("Report:",out/"index.html")
 
 

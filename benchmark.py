@@ -7,13 +7,21 @@ import hashlib
 import json
 from pathlib import Path
 import re
-from engine import TOOLS
+from engine import TOOLS, clean_alert, retrieve, DuplicateID
 from investigation import investigate
 from planner import Planner
 from providers import MODES, strict_json
 from single_prompt import SinglePrompt, claims
 
-ARMS=("A","B","C","D","D_rules")
+REQUEST_CAP = {"A":0,"B":1,"C":2,"D":2,"D_rules":0}
+ARMS = tuple(REQUEST_CAP)
+
+
+def validate_budget(arm, tool_budget):
+    if type(tool_budget) is not int or tool_budget not in (3, 4, 5):
+        raise ValueError("Expected a tool budget of 3, 4 or 5")
+    if arm == "B" and tool_budget != 5:
+        raise ValueError("One-shot B uses all five sources. Compare it at budget 5.")
 
 
 def records(path):
@@ -54,7 +62,25 @@ def public(case):
     return d
 
 
-def run_case(case,arm,provider="offline",transport=None):
+def available_records(snapshot):
+    """Use the same source quarantine and as-of rules on the evaluator side."""
+    alert = clean_alert(snapshot["alert"])
+    seen = set()
+    for name in TOOLS:
+        if name not in snapshot:
+            continue
+        try:
+            rows = retrieve(snapshot.__getitem__, name, alert, seen)
+        except DuplicateID:
+            raise
+        except (KeyError, TypeError, AttributeError, ValueError, OverflowError):
+            continue
+        for record in rows:
+            yield name, record
+
+
+def run_case(case,arm,provider="offline",transport=None, *, tool_budget=5):
+    validate_budget(arm, tool_budget)
     if arm not in ARMS or (arm in ("A","D_rules")) != (provider=="offline"):
         raise ValueError("Arm and provider do not match")
     snapshot=public(case)
@@ -68,7 +94,7 @@ def run_case(case,arm,provider="offline",transport=None):
         prediction,approved,usage=SinglePrompt(provider,transport).run(read)
     else:
         planner=Planner(provider,transport=transport)
-        result=investigate(read,planner,replay_enabled=arm not in ("D","D_rules"))
+        result=investigate(read,planner,replay_enabled=arm not in ("D","D_rules"),tool_budget=tool_budget)
         prediction=claims(result["report"])
         approved=True
         usage=result["usage"]
@@ -89,17 +115,25 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("public_cases")
     parser.add_argument("--arm",choices=ARMS,required=True)
+    parser.add_argument("--tool-budget",type=int,choices=(3,4,5),default=5)
     parser.add_argument("--provider",choices=("offline",*MODES),default="offline")
     parser.add_argument("--authorize-provider-attempts",type=int,default=0)
     args=parser.parse_args()
+    try:
+        validate_budget(args.arm, args.tool_budget)
+    except ValueError as error:
+        parser.error(str(error))
     cases=list(records(args.public_cases))
     for case in cases:
-        public(case)
-    per_case={"A":0,"B":1,"C":2,"D":2,"D_rules":0}[args.arm]
+        # Validate the entire file before spending any provider attempts.
+        snapshot = public(case)
+        digest(snapshot)
+        list(available_records(snapshot))
+    per_case=REQUEST_CAP[args.arm]
     if args.authorize_provider_attempts != per_case*len(cases):
         parser.error("Explicitly authorize the exact maximum attempt count for this file")
     for case in cases:
-        print(json.dumps(run_case(case,args.arm,args.provider),allow_nan=False))
+        print(json.dumps(run_case(case,args.arm,args.provider,tool_budget=args.tool_budget),allow_nan=False),flush=True)
 
 
 if __name__=="__main__":

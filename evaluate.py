@@ -65,7 +65,7 @@ def score(name,snapshot,bundle):
     """Legacy single-bundle API. Check the displayed claim against the typed diagnosis too."""
     report=bundle["report"]
     p=claims(report)
-    out=dict(id="sample",arm="A",sha256=digest(snapshot),reads=["alert"]+
+    out=dict(id="sample",arm="A" if bundle["usage"]["replay_enabled"] else "D_rules",sha256=digest(snapshot),reads=["alert"]+
              [a["tool"] for a in report["actions"]],usage=bundle["usage"],
              prediction=p,verifier_approved=True)
     result=grade(dict(id="sample",snapshot=snapshot),annotate(name,snapshot,"sample"),out)
@@ -76,8 +76,15 @@ def score(name,snapshot,bundle):
     return result
 
 
-def evaluate(export=None):
-    cases,labels=fixtures()
+def evaluate(export=None, *, suite="development", tool_budget=5, reports=False):
+    if suite == "development":
+        cases, labels = fixtures()
+        order = list(EXPECTED)
+    elif suite == "robustness":
+        from robustness import robustness_fixtures
+        cases, labels, order = robustness_fixtures()
+    else:
+        raise ValueError("Unknown development suite")
     def write(name,records):
         if export:
             export.mkdir(parents=True,exist_ok=True)
@@ -87,16 +94,31 @@ def evaluate(export=None):
     write("gold.jsonl",labels)
     results={}
     for arm in ("A","D_rules"):
-        predictions=[run_case(case,arm) for case in cases]
+        predictions=[run_case(case,arm,tool_budget=tool_budget) for case in cases]
         write(arm+".jsonl",predictions)
         results[arm]=compare(cases,labels,predictions)
-    return dict(scope="Known synthetic development fixtures only",at=AT,seed=SEED,
-                order=list(EXPECTED),unrun=["B","C","D"],arms=results)
+    if reports and export:
+        from demo import render
+        from investigation import investigate
+        folder = export / "reports"
+        folder.mkdir(parents=True, exist_ok=True)
+        for case in cases:
+            bundle = investigate(case["snapshot"].__getitem__, tool_budget=tool_budget)
+            bundle["usage"].update(simulation_source=suite, simulation_seed=SEED if suite=="development" else None)
+            (folder / (case["id"] + ".html")).write_text(render(bundle), encoding="utf8")
+    return dict(scope="Known synthetic development fixtures only",suite=suite,at=AT,
+                seed=SEED if suite=="development" else None,tool_budget=tool_budget,
+                order=order,unrun=["B","C","D"],arms=results)
 
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--export-dev",action="store_true")
+    parser.add_argument("--suite",choices=("development","robustness"),default="development")
+    parser.add_argument("--tool-budget",type=int,choices=(3,4,5),default=5)
+    parser.add_argument("--reports",action="store_true",help="Render offline A reports with the export")
     args=parser.parse_args()
-    out=Path(__file__).resolve().parent/"output"/"development" if args.export_dev else None
-    print(json.dumps(evaluate(out),indent=2,allow_nan=False))
+    if args.reports and not args.export_dev:
+        parser.error("--reports requires --export-dev")
+    out=Path(__file__).resolve().parent/"output"/args.suite if args.export_dev else None
+    print(json.dumps(evaluate(out,suite=args.suite,tool_budget=args.tool_budget,reports=args.reports),indent=2,allow_nan=False))

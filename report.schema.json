@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "TracePilot Level 1 report v0.2",
+  "title": "TracePilot Level 1 report v0.3",
   "$defs": {
     "claim": {
       "type": "object",
@@ -24,6 +24,65 @@
           "uniqueItems": true
         }
       }
+    },
+    "grade": {
+      "type": "object",
+      "required": [
+        "level",
+        "reason",
+        "evidence_ids",
+        "needed"
+      ],
+      "properties": {
+        "level": {
+          "enum": [
+            "high",
+            "medium",
+            "low",
+            "unresolved",
+            "not_applicable"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "evidence_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0,
+          "uniqueItems": true
+        },
+        "needed": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "level": {
+            "enum": [
+              "high",
+              "medium",
+              "low"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "evidence_ids": {
+            "minItems": 1
+          }
+        }
+      }
     }
   },
   "type": "object",
@@ -41,7 +100,12 @@
     "missing",
     "evidence",
     "actions",
-    "diagnosis"
+    "diagnosis",
+    "episodes",
+    "throughput",
+    "safety",
+    "confidence_detail",
+    "hypotheses"
   ],
   "properties": {
     "alert": {
@@ -202,7 +266,7 @@
           }
         }
       },
-      "minItems": 1
+      "minItems": 0
     },
     "diagnosis": {
       "type": "object",
@@ -244,6 +308,277 @@
             "minLength": 1
           }
         }
+      }
+    },
+    "episodes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "at",
+          "component",
+          "role",
+          "causes",
+          "statement",
+          "evidence_ids"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "minLength": 1
+          },
+          "component": {
+            "type": "string",
+            "minLength": 1
+          },
+          "role": {
+            "enum": [
+              "initiating",
+              "sustaining",
+              "recovered",
+              "contributing"
+            ]
+          },
+          "causes": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "enum": [
+                "configuration",
+                "input_shift",
+                "contract",
+                "dependency",
+                "authorization"
+              ]
+            }
+          },
+          "statement": {
+            "type": "string",
+            "minLength": 1
+          },
+          "evidence_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minItems": 1,
+            "uniqueItems": true
+          },
+          "replay": {
+            "type": "object"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "throughput": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "kind",
+          "basis",
+          "at",
+          "component",
+          "rows_in",
+          "rows_out",
+          "expected",
+          "evidence_ids"
+        ],
+        "properties": {
+          "kind": {
+            "enum": [
+              "partial_loss",
+              "lower_input",
+              "uncertain"
+            ]
+          },
+          "basis": {
+            "enum": [
+              "historical_yield",
+              "declared",
+              "missing_baseline"
+            ]
+          },
+          "at": {
+            "type": "string",
+            "minLength": 1
+          },
+          "component": {
+            "type": "string",
+            "minLength": 1
+          },
+          "rows_in": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "rows_out": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "expected": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "evidence_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minItems": 1,
+            "uniqueItems": true
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "safety": {
+      "type": "object",
+      "required": [
+        "mode",
+        "remediation",
+        "human_approval_required"
+      ],
+      "properties": {
+        "mode": {
+          "const": "read_only"
+        },
+        "remediation": {
+          "const": "disabled"
+        },
+        "human_approval_required": {
+          "const": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "confidence_detail": {
+      "type": "object",
+      "required": [
+        "incident",
+        "root_cause",
+        "factors"
+      ],
+      "properties": {
+        "incident": {
+          "$ref": "#/$defs/grade"
+        },
+        "root_cause": {
+          "$ref": "#/$defs/grade"
+        },
+        "factors": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "factor",
+              "at",
+              "role",
+              "level",
+              "reason",
+              "evidence_ids",
+              "needed"
+            ],
+            "properties": {
+              "factor": {
+                "enum": [
+                  "configuration",
+                  "input_shift",
+                  "contract",
+                  "dependency",
+                  "authorization"
+                ]
+              },
+              "at": {
+                "type": "string",
+                "minLength": 1
+              },
+              "role": {
+                "enum": [
+                  "initiating",
+                  "sustaining",
+                  "recovered",
+                  "contributing"
+                ]
+              },
+              "level": {
+                "enum": [
+                  "high",
+                  "medium",
+                  "low",
+                  "unresolved",
+                  "not_applicable"
+                ]
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1
+              },
+              "evidence_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "minItems": 1,
+                "uniqueItems": true
+              },
+              "needed": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "hypotheses": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "hypothesis_id",
+          "assessment",
+          "support",
+          "counterevidence"
+        ],
+        "properties": {
+          "hypothesis_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "assessment": {
+            "enum": [
+              "supported",
+              "weakened",
+              "open"
+            ]
+          },
+          "support": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "counterevidence": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "additionalProperties": false
       }
     }
   },

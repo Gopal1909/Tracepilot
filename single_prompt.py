@@ -10,9 +10,10 @@ CAUSES = {"input_shift","configuration","contract","authorization","dependency"}
 VERDICTS = {"incident","false_alarm","undetermined"}
 PROMPT = """Given only this anonymized snapshot diagnose freshness. Compare direct last write to
 the alert threshold. Times are seconds relative to the alert. Consider time, upstream paths, recovery, fields, rule changes and input
-distributions. Rows with equal applied_filter and rule_digest use the same allowlist fingerprint.
+distributions. Edges apply from at to valid_until (exclusive) when supplied.
+Compare output against expected_rows_out or stable historical yield. Rows with equal applied_filter and rule_digest use the same allowlist fingerprint.
 Return one JSON object with exactly verdict (incident, false_alarm or undetermined), kind
-(single, multiple for additive effects, interacting, ambiguous, insufficient or false_alarm),
+(single, multiple for distinct supported contributors, interacting, ambiguous, insufficient or false_alarm),
 causes (distinct strings from configuration, input_shift, contract, authorization, dependency),
 finding_ids and cause_ids (distinct record ID arrays). Cite alert and direct metric for the
 verdict when available. Cite the relevant path, runs and applicable versions for a cause.
@@ -32,7 +33,7 @@ def redacted(alert,data):
         context[key]=[]
         for r in rows:
             x=dict(r,id=ref(r["id"]))
-            for k in ("at","last_write_utc","latest_observed_write_utc"):
+            for k in ("at","last_write_utc","latest_observed_write_utc","valid_until"):
                 if k in r:
                     x[k]=round(utc(r[k])-end,6)
             for k in ("component","downstream","field","applied_filter"):
@@ -118,7 +119,7 @@ class SinglePrompt:
                                       else proposal[k]==v for k,v in expected.items()))
         u=manifest(self)
         u.update(tool_calls=len(data),signal_reads=1,tool_budget=len(TOOLS),
-                 duration_ms=round(1000*(perf_counter()-start),3),prompt_revision="single-1",
+                 duration_ms=round(1000*(perf_counter()-start),3),prompt_revision="single-2",
                  replay_enabled=False,fallback=False)
         if not proposal:
             u["execution"]="scripted_rejection" if self.mode=="stub" else "failed"

@@ -3,8 +3,9 @@ import argparse
 from collections import Counter
 import json
 from statistics import median
-from benchmark import ARMS, records, digest, public
-from engine import utc, TOOLS
+from math import ceil, isfinite
+from benchmark import ARMS, REQUEST_CAP, records, digest, public, validate_budget, available_records
+from engine import TOOLS
 from single_prompt import valid_shape
 
 
@@ -18,18 +19,8 @@ def prf(tp,predicted,actual):
 
 
 def index(d):
-    end=utc(d["alert"]["at"])
-    sources={"alert":"alert"}
-    for source in d.keys()-{"alert"}:
-        part=d[source]
-        if utc(part["as_of"])!=end or (part.get("unavailable_after") and utc(part["unavailable_after"])<end):
-            continue
-        for r in part["records"]:
-            if utc(r["at"]) > end:
-                continue
-            if r["id"] in sources:
-                raise ValueError("Ambiguous public evidence ID")
-            sources[r["id"]]=source
+    sources = {"alert": "alert"}
+    sources.update((r["id"], source) for source, r in available_records(d))
     return sources
 
 
@@ -63,10 +54,18 @@ def grade(case,gold,out):
         raise ValueError("Prediction does not match snapshot")
     u=out["usage"]
     reads=out["reads"]
+    validate_budget(out["arm"], u["tool_budget"])
     if (not reads or reads[0]!="alert" or len(set(reads))!=len(reads) or
         not set(reads[1:])<=set(TOOLS) or u["tool_calls"]!=len(reads)-1 or
         u["signal_reads"]!=1 or out["arm"] not in ARMS or
-        u["model_calls"]>{"A":0,"D_rules":0,"B":1,"C":2,"D":2}[out["arm"]]):
+        u["replay_enabled"] is not (out["arm"] in ("A","C")) or
+        (out["arm"] in ("A", "D_rules")) != (u["mode"] == "offline") or
+        u["provider_attempts"] != (0 if u["mode"] in ("offline","stub") else u["model_calls"]) or
+        type(u["tool_calls"]) is not int or u["tool_calls"] > u["tool_budget"] or
+        (out["arm"] == "B" and u["tool_calls"] != 5) or
+        type(u["model_calls"]) is not int or type(u["provider_attempts"]) is not int or
+        not 0 <= u["provider_attempts"] <= u["model_calls"] <= REQUEST_CAP[out["arm"]] or
+        not isfinite(u["duration_ms"]) or u["duration_ms"] < 0):
         raise ValueError("Invalid budget record")
     available={i for i,s in sources.items() if s in reads}
     p=out["prediction"]
@@ -96,7 +95,7 @@ def grade(case,gold,out):
                 citations=len(p["finding_ids"])+len(p["cause_ids"]),valid=fv+cv,
                 relevant=(fr if p["verdict"]==gold["verdict"] else 0)+(cr if proposed==expected else 0),
                 verifier_approved=out["verifier_approved"], latency_ms=u["duration_ms"],
-                tool_calls=u["tool_calls"],signal_reads=u["signal_reads"],
+                tool_budget=u["tool_budget"],tool_calls=u["tool_calls"],signal_reads=u["signal_reads"],
                 model_calls=u["model_calls"],provider_attempts=u["provider_attempts"],
                 total_tokens=u["total_tokens"],estimated_usd=u["estimated_usd"],
                 fallback=u["fallback"],execution=u["execution"],no_answer=out["prediction"] is None)
@@ -118,7 +117,7 @@ def summarize(rows):
     # An undetermined gold verdict is excluded from binary detection only.
     binary=[r for r in rows if r["actual"]!="undetermined"]
     times=[r["latency_ms"] for r in rows]
-    return dict(samples=n,by_kind=dict(Counter(r["expected_kind"] for r in rows)),
+    return dict(samples=n,tool_budget=rows[0]["tool_budget"],by_kind=dict(Counter(r["expected_kind"] for r in rows)),
                 by_execution=dict(Counter(r["execution"] for r in rows)),detection_samples=len(binary),
                 detection=prf(sum(r["actual"]==r["predicted"]=="incident" for r in binary),
                               sum(r["predicted"]=="incident" for r in binary),
@@ -133,6 +132,7 @@ def summarize(rows):
                 false_alarm_correct=ratio(sum(r["actual"]=="false_alarm" and r["exact_diagnosis"] for r in rows),
                                           sum(r["actual"]=="false_alarm" for r in rows)),
                 median_latency_ms=median(times),mean_latency_ms=sum(times)/n,
+                p95_latency_ms=sorted(times)[ceil(.95*n)-1],fallback_frequency=rate("fallback"),
                 tool_calls=total("tool_calls"),signal_reads=total("signal_reads"),
                 model_calls=total("model_calls"),provider_attempts=total("provider_attempts"),
                 fallback_cases=total("fallback"),no_answer=total("no_answer"),
@@ -151,8 +151,8 @@ def compare(cases,gold,predictions):
     samples,labels,answers=map(keyed,(cases,gold,predictions))
     if not samples.keys()==labels.keys()==answers.keys():
         raise ValueError("Case sets differ")
-    if len({(a["arm"],a["usage"]["mode"],a["usage"]["requested_model"]) for a in answers.values()})!=1:
-        raise ValueError("Expected one arm, provider and model per evaluation")
+    if len({(a["arm"],a["usage"]["mode"],a["usage"]["requested_model"],a["usage"]["tool_budget"]) for a in answers.values()})!=1:
+        raise ValueError("Expected one arm, provider, model and read budget per evaluation")
     rows=[grade(samples[k],labels[k],answers[k]) for k in samples]
     return dict(arm=rows and next(iter(answers.values()))["arm"],summary=summarize(rows),results=rows)
 

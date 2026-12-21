@@ -1,4 +1,14 @@
-# Evaluation protocol
+# Evaluation protocol · Phase 2B
+
+## Development suites
+
+Run `python -B evaluate.py --export-dev --reports` for the original nine fixtures. Run `python -B evaluate.py --suite robustness --export-dev --reports` for 44 additional controls. Each prints a JSON comparison with the case order, suite, timestamp, tool budget, seed where applicable and unexecuted provider arms. Add `--tool-budget 3`, `4` or `5` for a fixed read limit. The default is five.
+
+The outputs under `output/development` and `output/robustness` include public.jsonl, gold.jsonl, A.jsonl and D_rules.jsonl. The optional reports directory contains a fresh offline A investigation per case. Repeated exports replace these generated examples. Save comparisons separately for reproducibility.
+
+The robustness cases in `robustness.py` are authored observations and explicit proof sets. Private scenario names stay with the evaluator. The solver receives only observations. The first six cases cover successive mechanisms, independent refusals and conflicts. Cases 7–15 vary throughput references and traffic. Cases 16–29 cover changing lineage, decoy deployments, delayed or corrupted sources and conflicting watermarks. Cases 30–34 cover contract history. Cases 35–44 exercise retries, false alarms, unsafe text, unsupported mechanisms, recovery, interaction and mismatched fingerprints.
+
+Neither suite estimates hidden-case accuracy. Named regression assertions also check episode roles, throughput, confidence and evidence withdrawals. The exact diagnosis score covers the verdict, kind, cause set and proofs. It does not grade event ordering, UI content or every sentence.
 
 ## How to run a blind comparison
 
@@ -12,17 +22,21 @@ Here is one complete public line with a missing investigation history.
 
     {"id":"Q7","snapshot":{"alert":{"at":"2030-05-02T12:00:00Z","target":"t","observed":20,"threshold":10,"metric":"reported_lag_minutes","comparator":">="},"metrics":{"source":"metrics","as_of":"2030-05-02T12:00:00Z","records":[{"id":"E-0123456789ab","at":"2030-05-02T12:00:00Z","component":"t","last_write_utc":"2030-05-02T11:40:00Z"}]}}}
 
-The snapshot contains exactly one alert and up to five source envelopes. Missing sources may be omitted. Each envelope contains `source`, `as_of` matching the alert, `records` and optionally `unavailable_after` (UTC time or null). A known gap before the alert disqualifies that source. All records require unique IDs matching `E-[0-9a-f]{12}`, UTC `at` and a structural `component`. Use short non-personal identifiers. The connector discards free text. Only direct target watermarks belong in `last_write_utc`.
+The snapshot contains exactly one alert and up to five source envelopes. Missing sources may be omitted. Each envelope contains `source`, `as_of` matching the alert, `records` and optionally `unavailable_after` (UTC time or null). A known gap before the alert disqualifies that source. Prediction and scoring use the same source eligibility checks. Malformed timestamps, inconsistent counts and unsupported identifiers can quarantine the entire source. Ambiguous IDs are a hard error. The CLI checks the public input before making any provider call. All records require unique IDs matching `E-[0-9a-f]{12}`, UTC `at` and a structural `component`. Use short non-personal identifiers. The connector discards free text. Only direct target watermarks belong in `last_write_utc`.
 
 | Source | Additional fields |
 | --- | --- |
 | metrics | last_write_utc for the measured target, latest_observed_write_utc for a monitor |
-| lineage | downstream, with the record timestamp indicating when the edge is known to apply |
-| runs | outcome (success, failed or blocked), rows_in, rows_out, optional retry_of, dimensions (field to category to integer count), applied_filter. Request records can have http_status and received_fields. |
+| lineage | downstream, with at inclusive and optional valid_until exclusive. Omit valid_until for an open-ended edge |
+| runs | outcome (success, failed or blocked), rows_in, rows_out, optional nonnegative integer expected_rows_out, retry_of, dimensions (field to category to integer count), applied_filter. Request records can have http_status and received_fields. |
 | contracts | fields for a producer or required for a consumer |
 | changes | field and allowed for a versioned allowlist |
 
 A filter fingerprint is `hashlib.sha256(json.dumps(allowed).encode()).hexdigest()[:12]` using Python's default JSON formatting and the exact order. Opaque record IDs need only be unique. Use normalized UTC times with seconds and optionally microseconds. The current lab assumes simultaneous records on a dependency edge can refer to one batch. Avoid mixing multiple unlinked requests under a single timestamp if truth requires a unique match.
+
+Edges are evaluated at the time of each run. A baseline used for replay or contract blame needs a route that spans both observations. If a shorter path appeared later, the verifier looks for a continuous alternative. Contract blame also requires the producer to have supplied the consumer at the baseline according to the edge interval. Repeated identical field sets collapse only while adjacent. Incompatible versions at the same instant prevent contract attribution.
+
+A declared expectation applies only to that batch. Zero expected output makes empty successful output compatible with the declaration. Without a declared count, a historical yield comparison requires at least two consecutive productive samples at distinct times, all with the same output/input ratio. The comparison uses exact rational arithmetic before rendering. Output below this reference is a shortfall. Lower input at a preserved yield is a volume change. Absent or inconsistent references leave partial losses uncertain. These checks assume comparable batches and do not define a statistical anomaly detector.
 
 ### Private answers
 
@@ -31,9 +45,9 @@ Here is the matching private line.
     {"id":"Q7","verdict":"incident","kind":"insufficient","causes":[],"finding_proofs":[["alert","E-0123456789ab"]],"cause_proofs":[]}
 
 - `verdict` is incident, false_alarm or undetermined. An unconfirmed alert uses undetermined and insufficient. A false alarm uses false_alarm for both fields.
-- `kind` for an incident is single, multiple (additive contributors), interacting, ambiguous or insufficient. The last two have empty causes. In interacting cases list damaging contributors only. A consistently protective factor can reduce loss without being blamed.
+- `kind` for an incident is single, multiple (additive contributors or distinct verified mechanisms across periods or components), interacting, ambiguous or insufficient. The last two have empty causes. In interacting cases list damaging contributors only. A consistently protective factor can reduce loss without being blamed.
 - `causes` is an unordered distinct subset of configuration, input_shift, contract, dependency and authorization. Use the cause supported by available evidence. If a privately known fault cannot be identified from the public observation, label that observation insufficient or ambiguous.
-- Each proof is a complete set of record IDs. A finding proof includes the literal `alert` plus the relevant direct measurement when available. Each cause proof should include the time-valid path, matching run records and required change or contract history. Annotate alternative valid paths as separate proofs. For no supported cause, supply an empty outer cause array. A proof must be present in full. Additional references must belong to an annotated alternative for the same claim.
+- Each proof is a complete set of record IDs. A finding proof includes the literal `alert` plus the relevant direct measurement when available. Each cause proof should include the time-valid path, matching run records and required change or contract history. For successive causes include every transition in one proof. For historical partial loss include the earliest and latest corroborating reference runs. Annotate alternative valid paths as separate proofs. For no supported cause, supply an empty outer cause array. A proof must be present in full. Additional references must belong to an annotated alternative for the same claim.
 - Labels and proofs are authored independently of predictions. The grader rejects missing, duplicate and extra cases, altered snapshot hashes, unsupported IDs in proofs and mixed prediction arms. Hashes detect mismatches, not malicious tampering.
 
 ### PowerShell workflow
@@ -49,7 +63,7 @@ From the project root with Python 3.10+ selected, the following commands exercis
 
 ### Arms and budgets
 
-All arms receive the same frozen alert, as-of boundary and permission to read each of the five sources once. The public file is the same for every arm. One signal read is counted separately. Budget equality means equal access, not always identical actual reads or compute. The one-shot baseline reads everything. Adaptive and deterministic runs may stop early.
+All arms receive the same frozen alert and as-of boundary. Each source may be read at most once. A, C, D and D_rules accept `--tool-budget 3`, `4` or `5` on benchmark.py. B requires five and rejects smaller budgets. Match the cap in any comparison and do not combine runs with different budgets in one scorecard. The public file is the same for every arm. One signal read is counted separately. Budget equality means equal access, not always identical actual reads or compute. The one-shot baseline reads everything. Adaptive and deterministic runs may stop early.
 
 | Arm | Selection and decision | Maximum requests per alert |
 | --- | --- | ---: |
@@ -59,9 +73,27 @@ All arms receive the same frozen alert, as-of boundary and permission to read ea
 | D | Same controller as C with replay disabled, including withdrawals | 2 |
 | D_rules | Offline removal of replay from A. This measures the deterministic replay contribution only. | 0 |
 
-B, C and D require an explicit provider and an exact `--authorize-provider-attempts` total equal to the file size in cases times the arm cap. No paid or authenticated arm was run in Phase 2A. Do not mix offline fallback, scripted tests and accepted provider responses as evidence of model accuracy. Fix the same model and repeat protocol for C and D. The provider may not support a model seed. Repeated runs should be reported separately.
+B, C and D require an explicit provider and an exact `--authorize-provider-attempts` total equal to the file size in cases times the arm cap. No paid or authenticated arm was run in either phase. Do not mix offline fallback, scripted tests and accepted provider responses as evidence of model accuracy. Fix the same model and repeat protocol for C and D. The provider may not support a model seed. Repeated runs should be reported separately.
 
 Each request has a 48,000-byte serialized input cap, a 1,536-token requested output cap, a 128 KiB response limit and a socket timeout of 15 seconds by default. B fails closed on oversized input and never truncates silently. Model configuration, status, revision, returned model when present and token fields are stored per run. A failed B proposal is a missing answer, never a successful abstention. A provider outage in C or D can use labeled policy fallback. The disclosed timing includes validation, model time and verification, plus withdrawal checks for the multi-read investigator. It excludes simulator startup, JSONL loading, grading and rendering. It does not equal production end-to-end latency.
+
+### Gemini evaluation
+
+The optional `gemini.ps1` workflow uses only the first N original synthetic examples for its comparison. It requires a preconfigured process credential, uses the operator-selected model and restores the prior model variable. The default `gemini-3.5-flash-lite` is a requested identifier, with no live availability claim. Use `-Model` for a different authorized ID. Verify access, model support, competition rules and spend limits first. These commands can incur charges. Do not run them as a batch.
+
+| Intent | PowerShell command | Maximum requests |
+| --- | --- | ---: |
+| Check connectivity and ranking format | `.\gemini.ps1 -Step Smoke -AuthorizeAttempts 1` | 1 |
+| Investigate drift | `.\gemini.ps1 -Step Demo -ToolBudget 4 -AuthorizeAttempts 2` | 2 |
+| Compare A against C | `.\gemini.ps1 -Step Compare -Arm C -Count 3 -ToolBudget 4 -AuthorizeAttempts 6` | 6 |
+| Compare A against D | `.\gemini.ps1 -Step Compare -Arm D -Count 3 -ToolBudget 4 -AuthorizeAttempts 6` | 6 |
+| Compare A against B | `.\gemini.ps1 -Step Compare -Arm B -Count 3 -ToolBudget 5 -AuthorizeAttempts 3` | 3 |
+
+The smoke command uses `smoke.py --provider gemini --authorize-live-request` and prints a sanitized JSON result. An accepted structured ranking is required. Stop after an error. The demo requires `--planner gemini --authorize-provider-attempts 2` for up to two requests. The Python demo also allows a one-attempt cap. The benchmark requires exactly N for B or 2N for C and D. The documented three-case comparison includes silent, drift and schema. For the full original suite use Count 9 and 9 or 18 attempts. Compare B with other arms at five reads only. Compare C against D using the same cases, budget and model.
+
+Check `provider_attempts`, `accepted_choices`, `failed_attempts`, `fallback`, `execution`, returned model, latency and usage per prediction. A missing credential causes the wrapper to stop before spending anything. An unavailable service can produce labeled fallback in C and D. Missing configuration can fail before an investigation. B records no answer on failure. An offline or fallback success earns no credit as a live model result. Preserve any partial predictions before authorizing a retry.
+
+The optional direct demo flag `--retry-transient` retries HTTP 429 or 503 once inside the cap. The smoke check never retries. Timeouts do not trigger retries. Set `TRACEPILOT_TIMEOUT_SECONDS` between 1 and 30. Optional `TRACEPILOT_INPUT_USD_PER_MILLION` and `TRACEPILOT_OUTPUT_USD_PER_MILLION` enable a rough usage estimate. Attempt caps are not currency limits. Keep actual spending controls with the provider.
 
 ## Scoring definitions
 
@@ -71,3 +103,6 @@ Each request has a 48,000-byte serialized input cap, a 1,536-token requested out
 - Validity counts unique citations per finding or diagnosis present in a read source within the snapshot. Relevance further requires a matching claim and membership in its annotated proof union. Neither validates uncited narrative text. An incomplete subset can have perfect relevance while failing the proof-completeness check.
 - Correct abstention requires a supported verdict and no blame on ambiguous or insufficient observations. False alarms and supported joint diagnoses have separate denominators.
 - Request totals distinguish provider attempts and scripted calls. Unknown token counts and costs remain null. Known subtotals and missing sample counts are reported. Estimated cost in USD uses operator-supplied input and output rates per million tokens. It omits billing tiers, discounts and unreported fees.
+
+- Latency is measured per investigation in milliseconds. Median is the ordinary sample median. The p95 uses the nearest rank, sorted observation number ceil(0.95 × N). Fallback frequency divides cases with any recorded fallback by all cases. A small sample makes p95 particularly variable.
+- The scorer checks arm, mode, replay setting, tool budget, request accounting and snapshot identity. It rejects mixed read budgets. The caller remains responsible for the custody and integrity of submitted files.
